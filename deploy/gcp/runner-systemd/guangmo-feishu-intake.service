@@ -1,0 +1,19 @@
+[Unit]
+Description=Guangmo Feishu Intake Listener
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=runner
+Group=runner
+WorkingDirectory=/srv/runner/magic-growth
+EnvironmentFile=/etc/guangmo-runner/env
+ExecStart=/usr/bin/node scripts/feishu-intake.mjs listen --apply --develop
+Restart=always
+RestartSec=5
+StandardOutput=journal
+StandardError=journal
+
+[Install]
+WantedBy=multi-user.target
