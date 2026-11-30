@@ -5,10 +5,16 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import {
   inbound,
+  inboundCardAction,
   openWorkflow,
   recordEvent,
   processInbox,
 } from './workflow.mjs';
+import {
+  buildDeployedCard,
+  buildDraftCard,
+  buildReviewCard,
+} from './cards.mjs';
 import {
   canAutoMerge,
   prNotification,
@@ -143,6 +149,209 @@ test('rejects invalid summary in draft validation', async () => {
     const errors = await processInbox(db, config, services);
     assert.equal(errors.length, 1);
     assert.match(errors[0].message, /需求草案结构无效/);
+  } finally {
+    db.close();
+  }
+});
+
+test('interactive cards follow Card 2.0 schema and callback actions drive approval, merge, and revision', async () => {
+  const draftCard = buildDraftCard({
+    id: 'abcdef012345',
+    revision: '1234567890ab',
+    title: '红人自动发现',
+    summary: '## 本轮要做什么\n- 自动找红人',
+    needsDecision: false,
+  });
+  assert.equal(draftCard.schema, '2.0');
+  assert.equal(draftCard.header.template, 'blue');
+
+  const reviewCard = buildReviewCard({
+    id: 'abcdef012345',
+    title: '红人自动发现',
+    head: 'a'.repeat(40),
+    prUrl: 'https://github.com/MagiclightGit/magic-growth/pull/99',
+  });
+  assert.equal(reviewCard.schema, '2.0');
+  assert.ok(reviewCard.body.elements.some((el) => el.tag === 'form'));
+
+  const deployedCard = buildDeployedCard({
+    id: 'abcdef012345',
+    title: '红人自动发现',
+    release: '1234567',
+    siteUrl: 'https://guangmo.example.test',
+    prUrl: 'https://github.com/MagiclightGit/magic-growth/pull/99',
+  });
+  assert.equal(deployedCard.schema, '2.0');
+
+  const db = openWorkflow(':memory:');
+  const acks = [];
+  const cardReplies = [];
+  const cardUpdates = [];
+  const replies = [];
+  const services = {
+    async ack(_ev, id) {
+      acks.push(id);
+    },
+    async draft() {
+      return {
+        title: '红人自动发现',
+        summary: '## 本轮要做什么\n- 按关键词发现红人',
+        spec: '完整技术规格',
+        needsDecision: false,
+      };
+    },
+    async replyCard(_msgId, card) {
+      cardReplies.push(card);
+      return 'om_draft_card';
+    },
+    async updateCard(token, card) {
+      cardUpdates.push({ token, card });
+    },
+    async task() {
+      return { guid: 'task-1', url: 'https://example.test/task/1' };
+    },
+    async reply(_msgId, text) {
+      replies.push(text);
+      return 'om_text_reply';
+    },
+  };
+  try {
+    recordEvent(db, inbound(event, config));
+    assert.deepEqual(await processInbox(db, config, services), []);
+    assert.equal(acks.length, 1);
+    assert.equal(cardReplies.length, 1);
+    const { id, revision } = db
+      .prepare('SELECT id, revision FROM requests')
+      .get();
+
+    // Non-approver click is ignored
+    const outsiderClick = inboundCardAction(
+      {
+        type: 'card.action.trigger',
+        event_id: 'evt_outsider',
+        chat_id: event.chat_id,
+        operator_id: 'ou_author',
+        message_id: 'om_draft_card',
+        token: 'tok_outsider',
+        action_tag: 'button',
+        action_value: JSON.stringify({
+          action: 'approve_request',
+          id,
+          revision,
+        }),
+      },
+      config,
+    );
+    assert.ok(outsiderClick);
+    recordEvent(db, outsiderClick);
+    assert.deepEqual(await processInbox(db, config, services), []);
+    assert.equal(
+      db.prepare('SELECT COUNT(*) AS c FROM development_jobs').get().c,
+      0,
+    );
+
+    // Approver clicks "确认开工"
+    const approveClick = inboundCardAction(
+      {
+        type: 'card.action.trigger',
+        event_id: 'evt_approve',
+        chat_id: event.chat_id,
+        operator_id: 'ou_approver',
+        message_id: 'om_draft_card',
+        token: 'tok_approve',
+        action_tag: 'button',
+        action_value: JSON.stringify({
+          action: 'approve_request',
+          id,
+          revision,
+        }),
+      },
+      config,
+    );
+    recordEvent(db, approveClick);
+    assert.deepEqual(await processInbox(db, config, services), []);
+    assert.equal(
+      db.prepare('SELECT COUNT(*) AS c FROM development_jobs').get().c,
+      1,
+    );
+    assert.equal(cardUpdates.length, 1);
+    assert.equal(cardUpdates[0].card.header.template, 'green');
+
+    // Simulate published PR with review card, then inline form "打回修改"
+    const head = 'c'.repeat(40);
+    db.prepare(
+      `UPDATE development_jobs
+       SET status = 'published', pr_url = ?, review_card_id = ?, report = ?
+       WHERE request_id = ?`,
+    ).run(
+      'https://github.com/MagiclightGit/magic-growth/pull/10',
+      'om_review_card',
+      JSON.stringify({ reviewHead: head, autoReview: true }),
+      id,
+    );
+
+    const reviseSubmit = inboundCardAction(
+      {
+        type: 'card.action.trigger',
+        event_id: 'evt_revise',
+        chat_id: event.chat_id,
+        operator_id: 'ou_approver',
+        message_id: 'om_review_card',
+        token: 'tok_revise',
+        action_tag: 'button',
+        form_value: JSON.stringify({ feedback: '把按钮文案改成保存' }),
+      },
+      config,
+    );
+    assert.equal(reviseSubmit?.cardAction.action, 'request_revision');
+    recordEvent(db, reviseSubmit);
+    assert.deepEqual(await processInbox(db, config, services), []);
+    const revisedJob = db
+      .prepare(
+        'SELECT status, feedback FROM development_jobs WHERE request_id = ?',
+      )
+      .get(id);
+    assert.equal(revisedJob.status, 'revise');
+    assert.equal(revisedJob.feedback, '把按钮文案改成保存');
+    assert.equal(cardUpdates.length, 2);
+    assert.equal(cardUpdates[1].card.header.template, 'orange');
+
+    // runDevelopment claims revise job and returns published status clearing feedback
+    const ran = await runDevelopment(db, async (job) => {
+      assert.equal(job.feedback, '把按钮文案改成保存');
+      return {
+        nextStatus: 'published',
+        report: { reviewHead: 'd'.repeat(40), autoReview: true },
+      };
+    });
+    assert.equal(ran, true);
+    const afterRevise = db
+      .prepare(
+        'SELECT status, feedback FROM development_jobs WHERE request_id = ?',
+      )
+      .get(id);
+    assert.equal(afterRevise.status, 'published');
+    assert.equal(afterRevise.feedback, null);
+
+    // Text-based thread revision also queues revise
+    const textRevise = inbound(
+      {
+        ...event,
+        message_id: 'om_text_revise',
+        sender_id: 'ou_approver',
+        content: '@_user_1 修改：标题字体再小一号',
+      },
+      config,
+    );
+    assert.equal(textRevise?.revise?.feedback, '标题字体再小一号');
+    recordEvent(db, textRevise);
+    assert.deepEqual(await processInbox(db, config, services), []);
+    assert.equal(
+      db
+        .prepare('SELECT status FROM development_jobs WHERE request_id = ?')
+        .get(id).status,
+      'revise',
+    );
   } finally {
     db.close();
   }

@@ -120,3 +120,53 @@ jobs:
           name: ui-evidence
           path: artifacts/ui-evidence
           if-no-files-found: warn
+
+  deploy:
+    needs: verify
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: deploy-production
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+      - name: Check GCP deploy credentials
+        id: check-auth
+        env:
+          GCP_DEPLOY_SA_KEY: ${{ secrets.GCP_DEPLOY_SA_KEY }}
+        run: |
+          if [ -n "$GCP_DEPLOY_SA_KEY" ]; then
+            echo "configured=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "configured=false" >> "$GITHUB_OUTPUT"
+            echo "GCP_DEPLOY_SA_KEY secret is not configured; skipping auto-deploy."
+          fi
+      - uses: google-github-actions/auth@v2
+        if: steps.check-auth.outputs.configured == 'true'
+        with:
+          credentials_json: ${{ secrets.GCP_DEPLOY_SA_KEY }}
+      - uses: google-github-actions/setup-gcloud@v2
+        if: steps.check-auth.outputs.configured == 'true'
+      - name: Build and push production images via Cloud Build
+        if: steps.check-auth.outputs.configured == 'true'
+        env:
+          SHORT_SHA: ${{ github.sha }}
+        run: |
+          RELEASE="${SHORT_SHA:0:7}"
+          echo "RELEASE=$RELEASE" >> "$GITHUB_ENV"
+          gcloud builds submit \
+            --project=magiclight-2025 \
+            --region=asia-southeast1 \
+            --config=deploy/cloudbuild.yaml \
+            --substitutions="_IMAGE_PREFIX=asia-southeast1-docker.pkg.dev/magiclight-2025/guangmo-growth,_RELEASE=${RELEASE}"
+      - name: Deploy release to GCP VM with backup and rollback
+        if: steps.check-auth.outputs.configured == 'true'
+        run: |
+          ssh_args=(--project=magiclight-2025 --zone=asia-southeast1-b --tunnel-through-iap --quiet)
+          remote_dir=$(gcloud compute ssh guangmo-growth "${ssh_args[@]}" --command='mktemp -d /tmp/guangmo-release.XXXXXXXX')
+          gcloud compute scp "${ssh_args[@]}" \
+            deploy/compose.production.yaml deploy/gcp/release.sh deploy/gcp/auto-release.sh \
+            deploy/gcp/backup.py deploy/gcp/guangmo-backup.service deploy/gcp/guangmo-backup.timer \
+            "guangmo-growth:${remote_dir}/"
+          gcloud compute ssh guangmo-growth "${ssh_args[@]}" \
+            --command="sudo install -m 600 '${remote_dir}/compose.production.yaml' /opt/guangmo/compose.yaml.next && sudo mv /opt/guangmo/compose.yaml.next /opt/guangmo/compose.yaml && sudo install -m 700 '${remote_dir}/release.sh' /opt/guangmo/release.sh && sudo install -m 700 '${remote_dir}/auto-release.sh' /opt/guangmo/auto-release.sh && sudo install -m 700 '${remote_dir}/backup.py' /opt/guangmo/backup.py && sudo install -m 644 '${remote_dir}/guangmo-backup.service' '${remote_dir}/guangmo-backup.timer' /etc/systemd/system/ && rm -rf '${remote_dir}' && sudo systemctl daemon-reload && sudo /opt/guangmo/auto-release.sh '${RELEASE}'"
