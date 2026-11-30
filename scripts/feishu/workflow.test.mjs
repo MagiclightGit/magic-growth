@@ -14,7 +14,11 @@ import {
   prNotification,
   runDevelopment,
 } from './development.mjs';
-import { taskDescription } from './runner.mjs';
+import {
+  buildDraftPrompt,
+  draftOutputSchema,
+  taskDescription,
+} from './runner.mjs';
 
 test('auto-merge requires approval of the current head and a successful CI verify job', () => {
   const verify = {
@@ -74,6 +78,74 @@ test('converts repository references into task description text and preserves Fe
     ),
     'README.md CI [PRD](https://example.feishu.cn/docx/abc)',
   );
+});
+
+test('draft prompt and schema separate Feishu summary from full engineering spec', async () => {
+  assert.deepEqual(draftOutputSchema.required, [
+    'title',
+    'summary',
+    'spec',
+    'needsDecision',
+  ]);
+  const prompt = buildDraftPrompt('{"request":"#需求 示例"}');
+  assert.match(prompt, /summary/);
+  assert.match(prompt, /spec/);
+  assert.match(prompt, /#需求 示例/);
+
+  const db = openWorkflow(':memory:');
+  const replies = [];
+  const services = {
+    async draft() {
+      return {
+        title: '红人自动发现',
+        summary: '## 目前进度\n- 发信已通，自动找红人还没做。',
+        spec: '## 完整开发规格\n依据 apps/api/src/app.module.ts，含 409 冲突和权限隔离。',
+        needsDecision: true,
+      };
+    },
+    async reply(_id, text) {
+      replies.push(text);
+      return 'om_summary_reply';
+    },
+  };
+  try {
+    recordEvent(db, inbound(event, config));
+    assert.deepEqual(await processInbox(db, config, services), []);
+    assert.equal(replies.length, 1);
+    assert.match(replies[0], /发信已通，自动找红人还没做/);
+    assert.doesNotMatch(replies[0], /apps\/api\/src\/app\.module\.ts/);
+    const saved = JSON.parse(
+      db.prepare('SELECT draft FROM requests').get().draft,
+    );
+    assert.match(saved.spec, /apps\/api\/src\/app\.module\.ts/);
+  } finally {
+    db.close();
+  }
+});
+
+test('rejects invalid summary in draft validation', async () => {
+  const db = openWorkflow(':memory:');
+  const services = {
+    async draft() {
+      return {
+        title: '标题',
+        summary: '   ',
+        spec: '完整开发规格',
+        needsDecision: false,
+      };
+    },
+    async reply() {
+      return 'om_reply';
+    },
+  };
+  try {
+    recordEvent(db, inbound(event, config));
+    const errors = await processInbox(db, config, services);
+    assert.equal(errors.length, 1);
+    assert.match(errors[0].message, /需求草案结构无效/);
+  } finally {
+    db.close();
+  }
 });
 
 const config = {
