@@ -155,7 +155,11 @@ async function draftRequest(db, services, event) {
       draft.title.length > 80 ||
       typeof draft.spec !== 'string' ||
       !draft.spec.trim() ||
-      draft.spec.length > 4800 ||
+      draft.spec.length > 6000 ||
+      (draft.summary !== undefined &&
+        (typeof draft.summary !== 'string' ||
+          !draft.summary.trim() ||
+          draft.summary.length > 2000)) ||
       typeof draft.needsDecision !== 'boolean'
     )
       throw new Error('需求草案结构无效');
@@ -167,12 +171,13 @@ async function draftRequest(db, services, event) {
   }
   if (request.reply_id) return;
   const draft = JSON.parse(request.draft);
+  const body = (draft.summary?.trim() || draft.spec).trim();
   const footer = draft.needsDecision
-    ? '请在话题中补齐决策，再 @机器人 发送 #需求 生成新版草案。'
-    : `审批人核对后，在本话题 @机器人 并发送：确认需求 ${id} ${request.revision}`;
+    ? '请直接在本话题回复你的决定，再 @机器人 发送 #需求 生成新版。'
+    : `确认无误后，请审批人在本话题 @机器人 发送：\n确认需求 ${id} ${request.revision}`;
   const replyId = await services.reply(
     event.id,
-    `# ${draft.title}\n\n${draft.spec}\n\n${footer}`,
+    `# ${draft.title}\n\n${body}\n\n${footer}`,
     digest(`draft:${id}:${request.revision}`),
     'markdown',
   );
