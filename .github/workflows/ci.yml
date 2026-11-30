@@ -162,8 +162,16 @@ jobs:
       - name: Deploy release to GCP VM with backup and rollback
         if: steps.check-auth.outputs.configured == 'true'
         run: |
+          mkdir -p ~/.ssh && chmod 700 ~/.ssh
+          if [ ! -f ~/.ssh/google_compute_engine ]; then
+            ssh-keygen -t rsa -b 3072 -N '' -f ~/.ssh/google_compute_engine -q
+          fi
           ssh_args=(--project=magiclight-2025 --zone=asia-southeast1-b --tunnel-through-iap --quiet)
-          remote_dir=$(gcloud compute ssh guangmo-growth "${ssh_args[@]}" --command='mktemp -d /tmp/guangmo-release.XXXXXXXX')
+          remote_dir=$(gcloud compute ssh guangmo-growth "${ssh_args[@]}" --command='mktemp -d /tmp/guangmo-release.XXXXXXXX' | tr -d '\r' | tail -n 1)
+          if [[ ! "$remote_dir" =~ ^/tmp/guangmo-release\.[a-zA-Z0-9]+$ ]]; then
+            echo "Unexpected remote_dir: $remote_dir" >&2
+            exit 1
+          fi
           gcloud compute scp "${ssh_args[@]}" \
             deploy/compose.production.yaml deploy/gcp/release.sh deploy/gcp/auto-release.sh \
             deploy/gcp/backup.py deploy/gcp/guangmo-backup.service deploy/gcp/guangmo-backup.timer \
