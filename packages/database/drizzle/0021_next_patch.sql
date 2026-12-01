@@ -1,0 +1,1 @@
+ALTER TABLE "outreach_messages" ADD COLUMN "creator_outreach" boolean DEFAULT false NOT NULL;

@@ -37,6 +37,10 @@ import { api, dateTime, post } from '@/lib/api';
 import { memberQuery } from '@/lib/queries';
 import { CreatorDetail, MailboxStatus } from './outreach-mail';
 import { YouTubeDiscovery } from './youtube-discovery';
+import { OutreachInbox } from './outreach-inbox';
+import { OutreachCapacity } from './outreach-capacity';
+import { DiscoveryRules } from './discovery-rules';
+import { OutreachToday } from './outreach-today';
 
 export default function OutreachPage() {
   const { active, product } = useProducts();
@@ -49,18 +53,36 @@ export default function OutreachPage() {
   const [params, setParams] = useSearchParams();
   const creatorId = params.get('creator');
   const batchId = params.get('batch');
+  const viewParam = params.get('view');
+  const view =
+    viewParam === 'inbox' ||
+    viewParam === 'capacity' ||
+    viewParam === 'discovery' ||
+    viewParam === 'today' ||
+    viewParam === 'decisions'
+      ? viewParam
+      : 'creators';
+  const query = (params.get('q') ?? '').slice(0, 160);
+  const contactParam = params.get('contact');
+  const contact =
+    contactParam === 'available' || contactParam === 'missing'
+      ? contactParam
+      : '';
   const [form, setForm] = useState<'link' | 'csv' | 'youtube' | null>(null);
   const base = `/outreach/${product}`;
   const list = useInfiniteQuery({
-    queryKey: ['outreach-creators', product],
-    queryFn: ({ pageParam }) =>
-      api<Creator[]>(
-        `${base}/creators${pageParam ? `?before=${encodeURIComponent(pageParam)}` : ''}`,
-      ),
+    queryKey: ['outreach-creators', product, query, contact],
+    queryFn: ({ pageParam }) => {
+      const search = new URLSearchParams();
+      if (pageParam) search.set('before', pageParam);
+      if (query) search.set('q', query);
+      if (contact) search.set('contact', contact);
+      return api<Creator[]>(`${base}/creators?${search}`);
+    },
     initialPageParam: '',
     getNextPageParam: (page) =>
       page.length === 50 ? page.at(-1)?.id : undefined,
-    enabled: !!product,
+    enabled: !!product && view === 'creators',
   });
   const mailbox = useQuery({
     queryKey: ['outreach-mailbox'],
@@ -71,7 +93,7 @@ export default function OutreachPage() {
     queryKey: ['outreach-batch', product, batchId],
     queryFn: () =>
       api<CsvBatch>(`${base}/batches/${encodeURIComponent(batchId ?? '')}`),
-    enabled: !!product && !!batchId,
+    enabled: !!product && !!batchId && view === 'creators',
   });
   const client = useQueryClient();
   function showDetail(key: 'creator' | 'batch', id?: string) {
@@ -82,6 +104,15 @@ export default function OutreachPage() {
     setParams(next);
     setForm(null);
     window.scrollTo(0, 0);
+  }
+  function changeView(value: string) {
+    const next = new URLSearchParams(params);
+    if (value === 'creators') next.delete('view');
+    else next.set('view', value);
+    next.delete('creator');
+    next.delete('batch');
+    setParams(next);
+    setForm(null);
   }
   const refresh = () =>
     void client.invalidateQueries({ queryKey: ['outreach-creators', product] });
@@ -114,62 +145,164 @@ export default function OutreachPage() {
         />
       ) : (
         <>
-          <FilterBar className="mb-0">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="mr-auto text-sm font-semibold">创作者资源</h2>
-              {writable ? (
-                <>
-                  <Button
-                    variant={form === 'youtube' ? 'secondary' : 'outline'}
-                    aria-expanded={form === 'youtube'}
-                    onClick={() =>
-                      setForm(form === 'youtube' ? null : 'youtube')
-                    }
+          <nav
+            aria-label="建联视图"
+            className="flex flex-wrap gap-1 rounded-lg border bg-card px-3"
+          >
+            {[
+              { label: '今日工作台', value: 'today' },
+              { label: '资源库', value: 'creators' },
+              { label: '寻找任务', value: 'discovery' },
+              { label: '统一回信', value: 'inbox' },
+              { label: '发送容量', value: 'capacity' },
+              { label: '决策收件箱', value: 'decisions' },
+            ].map(({ label, value }) => {
+              const current = view === value;
+              return (
+                <button
+                  key={label}
+                  type="button"
+                  aria-current={current ? 'page' : undefined}
+                  className={`-mb-px border-b-2 px-3 py-2 text-[13px] ${current ? 'border-primary font-medium text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
+                  onClick={current ? undefined : () => changeView(value)}
+                >
+                  {label}
+                </button>
+              );
+            })}
+          </nav>
+          {view === 'today' && (
+            <OutreachToday base={base} navigate={changeView} />
+          )}
+          {(view === 'inbox' || view === 'decisions') && (
+            <OutreachInbox
+              base={base}
+              onCreator={(id) => showDetail('creator', id)}
+              actorId={writable ? member.data?.id : undefined}
+              decisions={view === 'decisions'}
+            />
+          )}
+          {view === 'capacity' && <OutreachCapacity mailbox={mailbox.data} />}
+          {view === 'discovery' && (
+            <DiscoveryRules
+              key={product}
+              base={base}
+              writable={writable}
+              onCreator={(id) => showDetail('creator', id)}
+            />
+          )}
+          {view === 'creators' && (
+            <>
+              <FilterBar className="mb-0">
+                <div className="flex flex-wrap items-center gap-2">
+                  <h2 className="mr-auto text-sm font-semibold">创作者资源</h2>
+                  {writable ? (
+                    <>
+                      <Button
+                        variant={form === 'youtube' ? 'secondary' : 'outline'}
+                        aria-expanded={form === 'youtube'}
+                        onClick={() =>
+                          setForm(form === 'youtube' ? null : 'youtube')
+                        }
+                      >
+                        搜索 YouTube
+                      </Button>
+                      <Button
+                        variant={form === 'link' ? 'secondary' : 'default'}
+                        aria-expanded={form === 'link'}
+                        onClick={() => setForm(form === 'link' ? null : 'link')}
+                      >
+                        手动录入
+                      </Button>
+                      <Button
+                        variant={form === 'csv' ? 'secondary' : 'outline'}
+                        aria-expanded={form === 'csv'}
+                        onClick={() => setForm(form === 'csv' ? null : 'csv')}
+                      >
+                        导入 CSV
+                      </Button>
+                      <Button asChild variant="outline">
+                        <a
+                          href={`/api${base}/creators-export`}
+                          download="creators.csv"
+                        >
+                          导出 CSV
+                        </a>
+                      </Button>
+                    </>
+                  ) : (
+                    <Badge variant="neutral">只读</Badge>
+                  )}
+                </div>
+                <search className="mt-2">
+                  <form
+                    key={JSON.stringify([query, contact])}
+                    aria-label="筛选创作者"
+                    className="flex flex-wrap items-end gap-2"
+                    onSubmit={(event) => {
+                      event.preventDefault();
+                      const fields = new FormData(event.currentTarget);
+                      const next = new URLSearchParams(params);
+                      for (const key of ['q', 'contact']) {
+                        const value = String(fields.get(key) ?? '').trim();
+                        if (value) next.set(key, value);
+                        else next.delete(key);
+                      }
+                      setParams(next);
+                    }}
                   >
-                    搜索 YouTube
-                  </Button>
-                  <Button
-                    variant={form === 'link' ? 'secondary' : 'default'}
-                    aria-expanded={form === 'link'}
-                    onClick={() => setForm(form === 'link' ? null : 'link')}
-                  >
-                    手动录入
-                  </Button>
-                  <Button
-                    variant={form === 'csv' ? 'secondary' : 'outline'}
-                    aria-expanded={form === 'csv'}
-                    onClick={() => setForm(form === 'csv' ? null : 'csv')}
-                  >
-                    导入 CSV
-                  </Button>
-                </>
-              ) : (
-                <Badge variant="neutral">只读</Badge>
+                    <label className="min-w-0 grow space-y-1 text-xs">
+                      <span>名称、链接或发现关键词</span>
+                      <Input
+                        type="search"
+                        name="q"
+                        maxLength={160}
+                        defaultValue={query}
+                      />
+                    </label>
+                    <div className="space-y-1 text-xs">
+                      <label htmlFor="outreach-contact-filter">联系方式</label>
+                      <select
+                        id="outreach-contact-filter"
+                        name="contact"
+                        defaultValue={contact}
+                        className="block h-8 rounded-md border border-input bg-card px-2 text-sm"
+                      >
+                        <option value="">全部</option>
+                        <option value="available">已登记</option>
+                        <option value="missing">待补全</option>
+                      </select>
+                    </div>
+                    <Button type="submit" variant="outline">
+                      筛选
+                    </Button>
+                  </form>
+                </search>
+              </FilterBar>
+              {writable && form === 'youtube' && (
+                <YouTubeDiscovery key={product} base={base} onSaved={refresh} />
               )}
-            </div>
-          </FilterBar>
-          {writable && form === 'youtube' && (
-            <YouTubeDiscovery key={product} base={base} onSaved={refresh} />
+              {writable && form === 'link' && (
+                <CreatorForm
+                  base={base}
+                  onSaved={(id) => {
+                    refresh();
+                    showDetail('creator', id);
+                  }}
+                />
+              )}
+              {writable && form === 'csv' && (
+                <ImportForm
+                  base={base}
+                  onSaved={(id) => {
+                    refresh();
+                    showDetail('batch', id);
+                  }}
+                />
+              )}
+            </>
           )}
-          {writable && form === 'link' && (
-            <CreatorForm
-              base={base}
-              onSaved={(id) => {
-                refresh();
-                showDetail('creator', id);
-              }}
-            />
-          )}
-          {writable && form === 'csv' && (
-            <ImportForm
-              base={base}
-              onSaved={(id) => {
-                refresh();
-                showDetail('batch', id);
-              }}
-            />
-          )}
-          {creatorId && (
+          {view !== 'capacity' && creatorId && (
             <CreatorDetail
               key={creatorId}
               base={base}
@@ -181,7 +314,7 @@ export default function OutreachPage() {
               onBatch={(id) => showDetail('batch', id)}
             />
           )}
-          {batchId && (
+          {view === 'creators' && batchId && (
             <section
               className="min-w-0 rounded-lg border bg-card p-3"
               aria-label="导入批次"
@@ -213,11 +346,12 @@ export default function OutreachPage() {
               )}
             </section>
           )}
-          {list.isPending && <Loading />}
-          {list.error && (
+          {view === 'creators' && list.isPending && <Loading />}
+          {view === 'creators' && list.error && (
             <ErrorState error={list.error} retry={() => void list.refetch()} />
           )}
-          {list.isSuccess &&
+          {view === 'creators' &&
+            list.isSuccess &&
             (rows.length ? (
               <section
                 className="min-w-0 rounded-lg border bg-card"
@@ -252,7 +386,7 @@ export default function OutreachPage() {
                               : '手动录入'}
                         </TableCell>
                         <TableCell>
-                          {row.email ? (
+                          {(row.hasContact ?? Boolean(row.email)) ? (
                             <Badge variant="warning">未核验</Badge>
                           ) : (
                             <span className="text-muted-foreground">
@@ -280,11 +414,13 @@ export default function OutreachPage() {
               </section>
             ) : (
               <EmptyState
-                title="暂无创作者"
+                title={query || contact ? '没有匹配的创作者' : '暂无创作者'}
                 description={
-                  writable
-                    ? '手动录入链接或通过 CSV 导入。'
-                    : '有写权限的成员录入后可在此查看。'
+                  query || contact
+                    ? '调整关键词或联系方式再试。'
+                    : writable
+                      ? '手动录入链接或通过 CSV 导入。'
+                      : '有写权限的成员录入后可在此查看。'
                 }
               />
             ))}

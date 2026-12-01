@@ -20,6 +20,7 @@
   },
   "dependencies": {
     "@better-auth/drizzle-adapter": "^1.7.25",
+    "@guangmo/agent": "workspace:*",
     "@guangmo/contracts": "workspace:*",
     "@guangmo/database": "workspace:*",
     "@nestjs/common": "^12.5.1",
