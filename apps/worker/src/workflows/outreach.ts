@@ -8,6 +8,7 @@ import {
   lte,
   or,
   sql,
+  type SQL,
 } from 'drizzle-orm';
 import {
   auth,
@@ -16,7 +17,10 @@ import {
   outreach,
   type Database,
 } from '@guangmo/database';
-import { gmailPilotConfig } from '@guangmo/contracts';
+import {
+  gmailPilotConfig,
+  type OutreachFollowupPlan,
+} from '@guangmo/contracts';
 import {
   Gmail,
   GmailError,
@@ -28,7 +32,7 @@ import {
   type GmailMessage,
 } from './gmail.js';
 
-const { mailboxes, messages, replies, unsubscribes } = outreach;
+const { creators, mailboxes, messages, replies, unsubscribes } = outreach;
 const config = gmailPilotConfig(process.env);
 type Mail = typeof messages.$inferSelect;
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
@@ -60,7 +64,7 @@ export async function reconcileOutreach(db: Database) {
       GMAIL_PILOT_REFRESH_TOKEN,
     } = process.env;
     if (
-      !recipients.length ||
+      (!recipients.length && !config.creatorDailyLimit) ||
       !GMAIL_PILOT_CLIENT_ID ||
       !GMAIL_PILOT_CLIENT_SECRET ||
       !GMAIL_PILOT_REFRESH_TOKEN
@@ -151,13 +155,27 @@ function messageIdFor(job: Mail) {
   return `<${job.id}@${job.mailbox.split('@')[1]}>`;
 }
 
-async function recordSent(
-  db: Pick<Database, 'update'>,
-  job: Mail,
-  result: GmailMessage,
-) {
+function nextSendWindow(plan: OutreachFollowupPlan, since: SQL, days = 0) {
+  return sql`(
+    select min(greatest(candidate.day + ${plan.startsAt}::time, anchor.local_time))
+      at time zone ${plan.timezone}
+    from (select timezone(${plan.timezone}, (${since})::timestamptz)
+        + make_interval(days => ${days}) as local_time) anchor
+    cross join lateral (
+      select anchor.local_time::date + day_offset as day
+      from generate_series(0, 7) day_offset
+    ) candidate
+    where anchor.local_time < candidate.day + ${plan.endsAt}::time
+      and (not ${plan.weekdaysOnly}::boolean or extract(isodow from candidate.day) <= 5)
+  )`;
+}
+
+async function recordSent(db: Transaction, job: Mail, result: GmailMessage) {
   const messageId = header(result, 'message-id');
-  await db
+  const sentAt = result.internalDate
+    ? new Date(result.internalDate)
+    : new Date();
+  const [sent] = await db
     .update(messages)
     .set({
       status: 'sent',
@@ -166,11 +184,65 @@ async function recordSent(
       messageId: /^<[^<>\s]+@[^<>\s]+>$/.test(messageId)
         ? messageId
         : messageIdFor(job),
-      sentAt: result.internalDate ? new Date(result.internalDate) : new Date(),
+      sentAt,
       error: null,
       retryApproved: false,
     })
-    .where(eq(messages.id, job.id));
+    .where(
+      and(
+        eq(messages.id, job.id),
+        inArray(messages.status, ['sending', 'uncertain']),
+      ),
+    )
+    .returning({ id: messages.id });
+  if (!sent || !job.creatorOutreach || (job.parentId && job.followupStep === 2))
+    return;
+  const [root] = await db
+    .select()
+    .from(messages)
+    .where(eq(messages.id, job.parentId ?? job.id));
+  const plan = root?.followupPlan;
+  if (!plan || root.followupsStoppedAt) return;
+  const [reply] = await db
+    .select({ id: replies.id })
+    .from(replies)
+    .where(eq(replies.rootId, root.id))
+    .limit(1);
+  if (reply) return;
+  const followupStep = job.parentId ? 2 : 1;
+  await db
+    .insert(messages)
+    .values({
+      product: root.product,
+      actorId: root.actorId,
+      creatorId: root.creatorId,
+      parentId: root.id,
+      followupStep,
+      mailbox: root.mailbox,
+      recipient: root.recipient,
+      creatorOutreach: true,
+      subject: root.subject,
+      body: followupStep === 1 ? plan.first : plan.second,
+      sendAt: nextSendWindow(
+        plan,
+        sql`${sentAt.toISOString()}`,
+        followupStep === 1 ? 3 : 4,
+      ),
+    })
+    .onConflictDoNothing({
+      target: [messages.parentId, messages.followupStep],
+    });
+}
+
+function recordRecoveredSend(db: Database, job: Mail, result: GmailMessage) {
+  return db.transaction(async (tx) => {
+    await tx
+      .select({ address: mailboxes.address })
+      .from(mailboxes)
+      .where(eq(mailboxes.address, job.mailbox))
+      .for('update');
+    await recordSent(tx, job, result);
+  });
 }
 
 async function reconcileUnknown(db: Database, gmail: Gmail, address: string) {
@@ -195,7 +267,7 @@ async function reconcileUnknown(db: Database, gmail: Gmail, address: string) {
   for (const job of pending) {
     const match = await gmail.findSent(messageIdFor(job));
     if (match) {
-      await recordSent(db, job, match);
+      await recordRecoveredSend(db, job, match);
       continue;
     }
     const checkedAt = new Date();
@@ -297,7 +369,7 @@ async function syncThread(db: Database, gmail: Gmail, root: Mail) {
   return original;
 }
 
-async function hasWriteAccess(
+export async function hasWriteAccess(
   tx: Transaction,
   actorId: string,
   product: string,
@@ -320,11 +392,13 @@ async function dispatch(db: Database, gmail: Gmail, job: Mail) {
   if (job.status === 'uncertain') {
     const match = await gmail.findSent(messageIdFor(job));
     if (match) {
-      await recordSent(db, job, match);
+      await recordRecoveredSend(db, job, match);
       return;
     }
   }
-  const isRecipientAllowed = config.recipients.includes(job.recipient);
+  const isRecipientAllowed = job.creatorOutreach
+    ? config.creatorDailyLimit > 0
+    : config.recipients.includes(job.recipient);
   let parent: Mail | undefined;
   let parentMessageId: string | undefined;
   if (isRecipientAllowed) {
@@ -382,6 +456,28 @@ async function dispatch(db: Database, gmail: Gmail, job: Mail) {
         .update(messages)
         .set({ status, error, retryApproved: false })
         .where(eq(messages.id, job.id));
+    if (job.parentId) {
+      const [root] = await tx
+        .select({ stoppedAt: messages.followupsStoppedAt })
+        .from(messages)
+        .where(eq(messages.id, job.parentId));
+      if (root?.stoppedAt) {
+        if (job.status === 'uncertain') {
+          await tx
+            .update(messages)
+            .set({
+              status: 'uncertain',
+              error: '自动跟进已停止，正在核对之前的发送结果',
+              attemptedAt: job.attemptedAt,
+              checkedAt: job.checkedAt,
+            })
+            .where(eq(messages.id, job.id));
+        } else {
+          await update('stopped', '管理员已停止自动跟进');
+        }
+        return;
+      }
+    }
     if (mailbox?.paused) {
       await tx
         .update(messages)
@@ -410,13 +506,68 @@ async function dispatch(db: Database, gmail: Gmail, job: Mail) {
       .from(unsubscribes)
       .where(
         and(
-          eq(unsubscribes.mailbox, job.mailbox),
+          job.creatorOutreach
+            ? undefined
+            : eq(unsubscribes.mailbox, job.mailbox),
           eq(unsubscribes.recipient, job.recipient),
         ),
       );
     if (optOut) {
       await update('stopped', '此联系人已在试接邮箱退订');
       return;
+    }
+    if (job.creatorOutreach) {
+      const [creator] = await tx
+        .select({
+          engagement: creators.engagement,
+          verification: creators.contactVerification,
+        })
+        .from(creators)
+        .where(
+          and(
+            eq(creators.id, job.creatorId),
+            eq(creators.product, job.product),
+          ),
+        )
+        .for('update');
+      if (creator?.engagement?.contact?.email !== job.recipient) {
+        await update('stopped', '商务邮箱已变更，请核对创作者档案');
+        return;
+      }
+      if (
+        creator.verification?.email === job.recipient &&
+        (creator.verification.status === 'invalid' ||
+          creator.verification.status === 'disposable')
+      ) {
+        await update('stopped', '商务邮箱无效或是临时邮箱');
+        return;
+      }
+      const [usage] = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.mailbox, job.mailbox),
+            sql`${messages.id} <> ${job.id}`,
+            eq(messages.creatorOutreach, true),
+            sql`coalesce(${messages.sentAt}, ${messages.attemptedAt}) >= date_trunc('day', now(), 'Asia/Shanghai')`,
+            inArray(messages.status, ['sent', 'sending', 'uncertain']),
+          ),
+        );
+      if ((usage?.count ?? 0) >= config.creatorDailyLimit) {
+        await tx
+          .update(messages)
+          .set({
+            status: job.status,
+            error: '已达到当日发信额度，已顺延',
+            retryApproved: job.retryApproved,
+            attemptedAt: job.attemptedAt,
+            checkedAt: job.checkedAt,
+            sendAt: sql`date_trunc('day', now(), 'Asia/Shanghai') + interval '24 hours'`,
+          })
+          .where(eq(messages.id, job.id));
+        return;
+      }
     }
     if (job.parentId) {
       const [reply] = await tx
@@ -440,12 +591,36 @@ async function dispatch(db: Database, gmail: Gmail, job: Mail) {
         return;
       }
     }
+    const plan = parent?.followupPlan;
+    if (plan) {
+      const next = nextSendWindow(plan, sql`statement_timestamp()`);
+      const {
+        rows: [window],
+      } = await tx.execute<{ blocked: boolean }>(sql`
+        select ${next} > statement_timestamp() as blocked
+      `);
+      if (!window) throw new Error('无法计算跟进发送窗口');
+      if (window.blocked) {
+        await tx
+          .update(messages)
+          .set({
+            status: job.status,
+            retryApproved: job.retryApproved,
+            attemptedAt: job.attemptedAt,
+            checkedAt: job.checkedAt,
+            sendAt: next,
+            error: '已顺延至收件人发送窗口',
+          })
+          .where(eq(messages.id, job.id));
+        return;
+      }
+    }
+    let result: GmailMessage;
     try {
-      const result = await gmail.send(
+      result = await gmail.send(
         gmailRaw(job, messageIdFor(job), parentMessageId),
         parent?.threadId ?? undefined,
       );
-      await recordSent(tx, job, result);
     } catch (error) {
       if (
         error instanceof GmailError &&
@@ -459,7 +634,9 @@ async function dispatch(db: Database, gmail: Gmail, job: Mail) {
       } else {
         await update('uncertain', '发送结果未知，等待核对 Gmail 已发送邮件');
       }
+      return;
     }
+    await recordSent(tx, job, result);
   });
   if (providerError) throw providerError;
 }

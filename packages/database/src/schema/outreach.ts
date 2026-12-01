@@ -1,6 +1,7 @@
 import { sql } from 'drizzle-orm';
 import {
   boolean,
+  integer,
   index,
   jsonb,
   pgTable,
@@ -12,14 +13,75 @@ import {
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
 import type {
+  CreatorEngagement,
+  ContactVerification,
+  DiscoveryRuleInput,
+  DiscoveryRun,
   CsvRow,
   OutreachMailbox,
+  OutreachFollowupPlan,
   OutreachStatus,
+  ReplyCategory,
   YouTubeSource,
 } from '@guangmo/contracts';
 import { products } from './products.js';
 
 const time = (name: string) => timestamp(name, { withTimezone: true });
+
+export const discoveryRules = pgTable(
+  'outreach_discovery_rules',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    product: text('product')
+      .notNull()
+      .references(() => products.id),
+    actorId: text('actor_id').notNull(),
+    settings: jsonb('settings').$type<DiscoveryRuleInput>().notNull(),
+    revision: integer('revision').notNull().default(1),
+    updatedAt: time('updated_at').notNull().defaultNow(),
+  },
+  (table) => [
+    index('outreach_discovery_rule_product_idx').on(
+      table.product,
+      table.updatedAt,
+    ),
+  ],
+);
+
+export const discoveryRuns = pgTable(
+  'outreach_discovery_runs',
+  {
+    id: uuid('id').defaultRandom().primaryKey(),
+    product: text('product')
+      .notNull()
+      .references(() => products.id),
+    ruleId: uuid('rule_id')
+      .notNull()
+      .references(() => discoveryRules.id),
+    actorId: text('actor_id').notNull(),
+    window: text('window').notNull(),
+    snapshot: jsonb('snapshot').$type<DiscoveryRun['snapshot']>().notNull(),
+    status: text('status')
+      .$type<DiscoveryRun['status']>()
+      .notNull()
+      .default('queued'),
+    result: jsonb('result').$type<NonNullable<DiscoveryRun['result']>>(),
+    error: text('error'),
+    createdAt: time('created_at').notNull().defaultNow(),
+    finishedAt: time('finished_at'),
+  },
+  (table) => [
+    unique('outreach_discovery_rule_window_unique').on(
+      table.ruleId,
+      table.window,
+    ),
+    index('outreach_discovery_run_product_idx').on(
+      table.product,
+      table.createdAt,
+    ),
+    index('outreach_discovery_run_queue_idx').on(table.status, table.createdAt),
+  ],
+);
 export const batches = pgTable(
   'outreach_batches',
   {
@@ -49,6 +111,10 @@ export const creators = pgTable(
     actorId: text('actor_id').notNull(),
     batchId: uuid('batch_id').references(() => batches.id),
     youtubeSource: jsonb('youtube_source').$type<YouTubeSource>(),
+    engagement: jsonb('engagement').$type<CreatorEngagement>(),
+    contactVerification: jsonb(
+      'contact_verification',
+    ).$type<ContactVerification>(),
     createdAt: time('created_at').notNull().defaultNow(),
   },
   (t) => [
@@ -81,6 +147,10 @@ export const messages = pgTable(
     actorId: text('actor_id').notNull(),
     key: uuid('request_key'),
     parentId: uuid('parent_id').references((): AnyPgColumn => messages.id),
+    followupStep: integer('followup_step').$type<1 | 2>().notNull().default(1),
+    followupPlan: jsonb('followup_plan').$type<OutreachFollowupPlan>(),
+    followupsStoppedAt: time('followups_stopped_at'),
+    creatorOutreach: boolean('creator_outreach').notNull().default(false),
     mailbox: text('mailbox').notNull(),
     recipient: text('recipient').notNull(),
     subject: text('subject').notNull(),
@@ -100,7 +170,10 @@ export const messages = pgTable(
   },
   (t) => [
     unique('outreach_message_request_unique').on(t.product, t.actorId, t.key),
-    unique('outreach_message_followup_unique').on(t.parentId),
+    unique('outreach_message_followup_step_unique').on(
+      t.parentId,
+      t.followupStep,
+    ),
     unique('outreach_gmail_message_unique').on(t.mailbox, t.gmailId),
     index('outreach_message_creator_idx').on(
       t.product,
@@ -126,6 +199,8 @@ export const replies = pgTable(
     sender: text('sender').notNull(),
     body: text('body').notNull(),
     receivedAt: time('received_at').notNull(),
+    category: text('category').$type<ReplyCategory>(),
+    ownerId: text('owner_id'),
   },
   (t) => [unique('outreach_reply_unique').on(t.rootId, t.gmailId)],
 );

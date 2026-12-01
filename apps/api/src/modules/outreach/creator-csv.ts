@@ -12,6 +12,25 @@ export type ImportRow = {
   input?: CreatorInput & { normalizedLink: string };
 };
 
+export function exportCreatorCsv(rows: string[][]) {
+  return (
+    '\uFEFF' +
+    rows
+      .map((row) =>
+        row
+          .map((value) => {
+            const safe = /^[\s\uFEFF]*[=+\-@＝＋－＠]|^[\t\r\n]/u.test(value)
+              ? "'" + value
+              : value;
+            return '"' + safe.replaceAll('"', '""') + '"';
+          })
+          .join(','),
+      )
+      .join('\r\n') +
+    '\r\n'
+  );
+}
+
 export function readCreatorCsv(csv: string): ImportRow[] {
   const records = readRecords(
     csv.replace(/^\uFEFF/, '').replace(/\r\n?/g, '\n'),

@@ -1,0 +1,1 @@
+ALTER TABLE "outreach_creators" ADD COLUMN "contact_verification" jsonb;

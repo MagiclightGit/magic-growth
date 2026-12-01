@@ -1,4 +1,6 @@
 import { reconcileOutreach } from './workflows/outreach.js';
+import { reconcileCreatorDiscovery } from './workflows/creator-discovery.js';
+import { reconcileContactVerification } from './workflows/contact-verification.js';
 import {
   executeCollection,
   failCollection,
@@ -419,11 +421,47 @@ function pollOutreach() {
 }
 const outreachTimer = setInterval(pollOutreach, 15000);
 pollOutreach();
+let discoveryTick: Promise<void> | undefined;
+function pollCreatorDiscovery() {
+  if (discoveryTick) return;
+  discoveryTick = reconcileCreatorDiscovery(db)
+    .catch((error: unknown) =>
+      console.error(
+        'Creator discovery poll failed:',
+        error instanceof Error ? error.name : 'UnknownError',
+      ),
+    )
+    .finally(() => {
+      discoveryTick = undefined;
+    });
+}
+const discoveryTimer = setInterval(pollCreatorDiscovery, 15000);
+pollCreatorDiscovery();
+let verificationTick: Promise<void> | undefined;
+function pollContactVerification() {
+  if (verificationTick) return;
+  verificationTick = reconcileContactVerification(db)
+    .catch((error: unknown) =>
+      console.error(
+        'Contact verification poll failed:',
+        error instanceof Error ? error.name : 'UnknownError',
+      ),
+    )
+    .finally(() => {
+      verificationTick = undefined;
+    });
+}
+const verificationTimer = setInterval(pollContactVerification, 15000);
+pollContactVerification();
 console.log('Guangmo research worker started.');
 async function shutdown() {
   clearInterval(timer);
   clearInterval(outreachTimer);
+  clearInterval(discoveryTimer);
+  clearInterval(verificationTimer);
   await outreachTick;
+  await discoveryTick;
+  await verificationTick;
   await worker.close();
   await queue.close();
   connection.disconnect();
