@@ -15,6 +15,7 @@ import type {
   CsvRow,
   OutreachMailbox,
   OutreachStatus,
+  YouTubeSource,
 } from '@guangmo/contracts';
 import { products } from './products.js';
 
@@ -47,6 +48,7 @@ export const creators = pgTable(
     email: text('email').notNull(),
     actorId: text('actor_id').notNull(),
     batchId: uuid('batch_id').references(() => batches.id),
+    youtubeSource: jsonb('youtube_source').$type<YouTubeSource>(),
     createdAt: time('created_at').notNull().defaultNow(),
   },
   (t) => [

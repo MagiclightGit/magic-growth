@@ -36,6 +36,7 @@ import { useProducts } from '@/features/products/product-context';
 import { api, dateTime, post } from '@/lib/api';
 import { memberQuery } from '@/lib/queries';
 import { CreatorDetail, MailboxStatus } from './outreach-mail';
+import { YouTubeDiscovery } from './youtube-discovery';
 
 export default function OutreachPage() {
   const { active, product } = useProducts();
@@ -48,7 +49,7 @@ export default function OutreachPage() {
   const [params, setParams] = useSearchParams();
   const creatorId = params.get('creator');
   const batchId = params.get('batch');
-  const [form, setForm] = useState<'link' | 'csv' | null>(null);
+  const [form, setForm] = useState<'link' | 'csv' | 'youtube' | null>(null);
   const base = `/outreach/${product}`;
   const list = useInfiniteQuery({
     queryKey: ['outreach-creators', product],
@@ -119,6 +120,15 @@ export default function OutreachPage() {
               {writable ? (
                 <>
                   <Button
+                    variant={form === 'youtube' ? 'secondary' : 'outline'}
+                    aria-expanded={form === 'youtube'}
+                    onClick={() =>
+                      setForm(form === 'youtube' ? null : 'youtube')
+                    }
+                  >
+                    搜索 YouTube
+                  </Button>
+                  <Button
                     variant={form === 'link' ? 'secondary' : 'default'}
                     aria-expanded={form === 'link'}
                     onClick={() => setForm(form === 'link' ? null : 'link')}
@@ -138,6 +148,9 @@ export default function OutreachPage() {
               )}
             </div>
           </FilterBar>
+          {writable && form === 'youtube' && (
+            <YouTubeDiscovery key={product} base={base} onSaved={refresh} />
+          )}
           {writable && form === 'link' && (
             <CreatorForm
               base={base}
@@ -232,7 +245,11 @@ export default function OutreachPage() {
                           </Button>
                         </TableCell>
                         <TableCell>
-                          {row.batchId ? 'CSV' : '手动录入'}
+                          {row.youtubeSource
+                            ? 'YouTube'
+                            : row.batchId
+                              ? 'CSV'
+                              : '手动录入'}
                         </TableCell>
                         <TableCell>
                           {row.email ? (

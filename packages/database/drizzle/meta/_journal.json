@@ -134,6 +134,13 @@
       "when": 1795774662853,
       "tag": "0018_dazzling_hobgoblin",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796124453523,
+      "tag": "0019_sticky_adam_destine",
+      "breakpoints": true
     }
   ]
 }

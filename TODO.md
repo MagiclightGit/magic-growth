@@ -227,6 +227,8 @@ S1 的页面布局可在契约确定后与数据层并行；S2 先完成手工�
 
 ## 网红建联 1.0 接手
 
+逐项任务、依赖与验收条件见 [网红建联 1.0 TODO](./docs/outreach-todo.md)。
+
 需求基线为 2026-11-24 的飞书 PRD 及附带原型交付包。包内提供可运行的演示、界面设计、API 契约、数据模型和生产验收清单。会话 `01a217e5-a29f-71f1-9b4a-b5c2c6c5ec65` 已完成开源选型调研。Outreach Wise 是 Gmail 外联试验候选，Kinetic 用作统一收件箱和回复分类的对照。 [飞书 PRD 与交付包](https://jcn6yax1kt4p.feishu.cn/wiki/N10Mw5JFCiY525kZQRbcMYHSnUc)
 
 实施暂按增长中台承接，复用 Better Auth、产品授权、任务中心和 Worker。现有「建联任务」用于派单和记录进展。
