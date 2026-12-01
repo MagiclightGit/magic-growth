@@ -64,6 +64,25 @@ export const creatorCsv = z.object({
     .max(255)
     .refine((value) => !value.includes('\0'), '文件名含无效字符'),
 });
+export const youtubeSearchInput = z.string().trim().min(1).max(160);
+export const youtubeImportInput = z.object({
+  token: z.string().min(1).max(4096),
+});
+
+export type YouTubeSource = {
+  channelId: string;
+  videoId: string;
+  videoTitle: string;
+  keyword: string;
+  collectedAt: string;
+  subscribers: string | null;
+};
+
+export type YouTubeCandidate = {
+  name: string;
+  source: YouTubeSource;
+  token: string;
+};
 export const outreachSendInput = z.object({
   key: z.uuid(),
   creatorId: z.uuid(),
@@ -96,6 +115,7 @@ export type Creator = {
   email: string;
   batchId: string | null;
   createdAt: string;
+  youtubeSource?: YouTubeSource | null;
 };
 export type CsvRow = {
   line: number;

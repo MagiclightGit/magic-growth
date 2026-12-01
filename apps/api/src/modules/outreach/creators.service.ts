@@ -6,6 +6,7 @@ import {
   type creatorInput,
   type creatorCsv,
   type CsvRow,
+  type YouTubeSource,
 } from '@guangmo/contracts';
 import type { z } from 'zod';
 import { DatabaseService } from '../../platform/database.module.js';
@@ -19,6 +20,7 @@ const creatorFields = {
   email: creators.email,
   batchId: creators.batchId,
   createdAt: creators.createdAt,
+  youtubeSource: creators.youtubeSource,
 };
 
 @Injectable()
@@ -58,12 +60,13 @@ export class CreatorsService {
     product: string,
     actorId: string,
     input: z.infer<typeof creatorInput>,
+    youtubeSource?: YouTubeSource,
   ) {
     const normalizedLink = normalizeCreatorLink(input.link)!;
     return this.database.db.transaction(async (tx) => {
       const [created] = await tx
         .insert(creators)
-        .values({ ...input, normalizedLink, product, actorId })
+        .values({ ...input, normalizedLink, product, actorId, youtubeSource })
         .onConflictDoNothing({
           target: [creators.product, creators.normalizedLink],
         })

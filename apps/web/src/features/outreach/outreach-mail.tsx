@@ -157,7 +157,22 @@ export function CreatorDetail({
                 录入来源
               </dt>
               <dd>
-                {creator.batchId ? (
+                {creator.youtubeSource ? (
+                  <>
+                    <a
+                      className="text-primary hover:underline"
+                      href={`https://www.youtube.com/watch?v=${creator.youtubeSource.videoId}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {creator.youtubeSource.videoTitle || 'YouTube 匹配视频'}
+                    </a>
+                    <div className="text-xs text-muted-foreground">
+                      {creator.youtubeSource.keyword} ·{' '}
+                      {dateTime(creator.youtubeSource.collectedAt)}
+                    </div>
+                  </>
+                ) : creator.batchId ? (
                   <Button
                     className="h-auto px-0"
                     variant="link"

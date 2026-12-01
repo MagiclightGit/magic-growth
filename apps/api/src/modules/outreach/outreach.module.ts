@@ -16,6 +16,8 @@ import {
   outreachFollowupInput,
   outreachSendInput,
   productId,
+  youtubeImportInput,
+  youtubeSearchInput,
 } from '@guangmo/contracts';
 import { z } from 'zod';
 import { Roles, type AuthRequest } from '../auth/auth.guard.js';
@@ -23,6 +25,7 @@ import { ProductAccess } from '../products/product-access.service.js';
 import { parse } from '../../platform/validation.js';
 import { CreatorsService } from './creators.service.js';
 import { MailService } from './mail.service.js';
+import { YouTubeService } from './youtube.service.js';
 
 @Controller('outreach')
 class OutreachController {
@@ -30,6 +33,7 @@ class OutreachController {
     @Inject(ProductAccess) private readonly access: ProductAccess,
     @Inject(CreatorsService) private readonly creators: CreatorsService,
     @Inject(MailService) private readonly mail: MailService,
+    @Inject(YouTubeService) private readonly youtube: YouTubeService,
   ) {}
 
   private async require(raw: string, write = false) {
@@ -73,6 +77,41 @@ class OutreachController {
     @Param('id') id: string,
   ) {
     return this.mail.list(await this.require(raw), parse(z.uuid(), id));
+  }
+
+  @Get(':product/youtube') @Roles('admin', 'operator') async searchYouTube(
+    @Param('product') raw: string,
+    @Req() req: AuthRequest,
+    @Query('q') query: unknown,
+  ) {
+    return this.youtube.search(
+      await this.require(raw, true),
+      req.member.id,
+      parse(youtubeSearchInput, query),
+    );
+  }
+
+  @Post(':product/youtube') @Roles('admin', 'operator') async importYouTube(
+    @Param('product') raw: string,
+    @Req() req: AuthRequest,
+    @Body() body: unknown,
+  ) {
+    const product = await this.require(raw, true);
+    const candidate = this.youtube.verify(
+      product,
+      req.member.id,
+      parse(youtubeImportInput, body).token,
+    );
+    return this.creators.create(
+      product,
+      req.member.id,
+      {
+        link: `https://www.youtube.com/channel/${candidate.source.channelId}`,
+        name: candidate.name,
+        email: '',
+      },
+      candidate.source,
+    );
   }
 
   @Get(':product/batches/:id') async batch(
@@ -160,6 +199,6 @@ class OutreachController {
 
 @Module({
   controllers: [OutreachController],
-  providers: [CreatorsService, MailService],
+  providers: [CreatorsService, MailService, YouTubeService],
 })
 export class OutreachModule {}
