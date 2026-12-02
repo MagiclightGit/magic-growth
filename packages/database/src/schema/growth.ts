@@ -49,6 +49,10 @@ export const intelligence = pgTable(
     market: text('market').notNull(),
     status: text('status').notNull().default('pending'),
     createdBy: text('created_by').references(() => user.id),
+    firstCollectedAt: timestamp('first_collected_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    approvedAt: timestamp('approved_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
@@ -59,6 +63,7 @@ export const intelligence = pgTable(
   (t) => [
     uniqueIndex('intelligence_source_unique').on(t.canonicalUrl, t.product),
     index('intelligence_created_idx').on(t.createdAt),
+    index('intelligence_first_collected_idx').on(t.firstCollectedAt),
     index('intelligence_owner_idx').on(t.ownerId),
   ],
 );
@@ -134,9 +139,13 @@ export const researchExtractions = pgTable(
       .references(() => researchRuns.id, { onDelete: 'cascade' }),
     workflowVersion: text('workflow_version').notNull(),
     status: text('status').notNull().default('queued'),
+    outcome: text('outcome'),
     generation: integer('generation').notNull().default(0),
     attempts: integer('attempts').notNull().default(0),
     error: text('error'),
+    errorCategory: text('error_category'),
+    lastAttemptAt: timestamp('last_attempt_at', { withTimezone: true }),
+    requestId: text('request_id'),
     createdBy: text('created_by')
       .notNull()
       .references(() => user.id),
@@ -175,6 +184,9 @@ export const intelligenceCandidates = pgTable(
     originKey: text('origin_key').unique(),
     reviewedAt: timestamp('reviewed_at', { withTimezone: true }),
     createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
       .notNull()
       .defaultNow(),
   },

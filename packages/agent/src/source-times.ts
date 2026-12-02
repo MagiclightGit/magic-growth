@@ -64,12 +64,13 @@ export function fetchHtml(raw: string, signal: AbortSignal) {
   return fetchSource(raw, signal, 'html');
 }
 
-export async function fetchSource(
+export async function assertPublicHttpUrl(
   raw: string,
   signal: AbortSignal,
-  format: 'html' | 'feed',
-  redirects = 0,
-): Promise<string> {
+): Promise<{
+  url: URL;
+  addresses: { address: string; family: number }[];
+}> {
   const url = new URL(raw);
   if (
     !['http:', 'https:'].includes(url.protocol) ||
@@ -88,6 +89,16 @@ export async function fetchSource(
   )
     throw new Error('Source address is not public');
   signal.throwIfAborted();
+  return { url, addresses };
+}
+
+export async function fetchSource(
+  raw: string,
+  signal: AbortSignal,
+  format: 'html' | 'feed',
+  redirects = 0,
+): Promise<string> {
+  const { url, addresses } = await assertPublicHttpUrl(raw, signal);
   const pinned = addresses[0]!;
   return new Promise((resolve, reject) => {
     const request = (url.protocol === 'https:' ? httpsRequest : httpRequest)(

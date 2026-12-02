@@ -9,6 +9,8 @@ import * as marketWatch from './schema/market-watch.js';
 import * as catalog from './schema/products.js';
 import * as outreach from './schema/outreach.js';
 import * as growth from './schema/growth.js';
+import * as studio from './schema/studio.js';
+import * as feedback from './schema/feedback.js';
 export const schema = {
   ...auth,
   ...researchConversations,
@@ -19,6 +21,8 @@ export const schema = {
   ...catalog,
   ...marketWatch,
   ...competitorResearch,
+  ...studio,
+  ...feedback,
 };
 export {
   auth,
@@ -29,6 +33,8 @@ export {
   marketWatch,
   competitorResearch,
   researchConversations,
+  studio,
+  feedback,
 };
 export function createDatabase(url: string) {
   const pool = new pg.Pool({

@@ -11,6 +11,7 @@ import { growth } from '@guangmo/database';
 import { type ResearchSchedule } from '@guangmo/contracts';
 import { DatabaseService } from '../../platform/database.module.js';
 import { env } from '../../config/env.js';
+import { enrichResearchRuns } from './run-enrichment.js';
 @Injectable()
 export class ResearchService {
   constructor(
@@ -27,13 +28,14 @@ export class ResearchService {
         '研究服务尚未配置模型和搜索凭据，请联系管理员',
       );
   }
-  list() {
-    return this.database.db
+  async list() {
+    const runs = await this.database.db
       .select()
       .from(growth.researchRuns)
       .where(this.access.condition(growth.researchRuns.product))
       .orderBy(desc(growth.researchRuns.createdAt))
       .limit(50);
+    return enrichResearchRuns(this.database.db, runs);
   }
   async detail(id: string) {
     await this.access.requireTarget('run', id);
@@ -42,12 +44,15 @@ export class ResearchService {
       .from(growth.researchRuns)
       .where(eq(growth.researchRuns.id, id));
     if (!run) throw new NotFoundException('研究不存在');
-    const events = await this.database.db
-      .select()
-      .from(growth.runEvents)
-      .where(eq(growth.runEvents.runId, id))
-      .orderBy(asc(growth.runEvents.createdAt));
-    return { ...run, events };
+    const [events, [enriched]] = await Promise.all([
+      this.database.db
+        .select()
+        .from(growth.runEvents)
+        .where(eq(growth.runEvents.runId, id))
+        .orderBy(asc(growth.runEvents.createdAt)),
+      enrichResearchRuns(this.database.db, [run]),
+    ]);
+    return { ...enriched!, events };
   }
   async create(goal: string, actorId: string, product: string) {
     await this.access.require(product, true);

@@ -1,12 +1,15 @@
+import { useState } from 'react';
 import { useQuery } from '@tanstack/react-query';
 import type { Assignee, TaskInput, WorkflowTask } from '@guangmo/contracts';
 import {
+  formatZodError,
   taskInput,
   taskStatusLabels,
   taskTransitions,
 } from '@guangmo/contracts';
 import { toast } from 'sonner';
 import { api } from '@/lib/api';
+import { memberQuery } from '@/lib/queries';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -20,10 +23,21 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog';
 import { ErrorState, Loading } from '@/components/page-state';
+
 export type TaskFormValue = TaskInput & {
   status?: WorkflowTask['status'];
   result?: string;
 };
+
+const fieldIdMap: Record<string, string> = {
+  title: 'task-title',
+  assigneeId: 'task-assignee',
+  channel: 'task-channel',
+  dueAt: 'task-due',
+  priority: 'task-priority',
+  kind: 'task-kind',
+};
+
 export function TaskEditor({
   title,
   task,
@@ -37,10 +51,36 @@ export function TaskEditor({
   onSave: (value: TaskFormValue) => void;
   onClose: () => void;
 }) {
+  const currentMember = useQuery(memberQuery);
   const members = useQuery({
     queryKey: ['task-assignees'],
     queryFn: () => api<Assignee[]>('/tasks/assignees'),
   });
+  const [selectedAssigneeId, setSelectedAssigneeId] = useState<string>(
+    task?.assigneeId ?? '',
+  );
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+
+  // Only default assignee when the sole selectable assignee is the current user.
+  const assigneeId =
+    selectedAssigneeId ||
+    (!task &&
+    members.data?.length === 1 &&
+    currentMember.data?.id &&
+    members.data[0]?.id === currentMember.data.id
+      ? members.data[0].id
+      : '');
+
+  function focusFirstInvalid(errors: Record<string, string>) {
+    const firstKey = Object.keys(errors).find((key) => fieldIdMap[key]);
+    if (!firstKey) return;
+    const target = document.getElementById(fieldIdMap[firstKey]!);
+    if (target) {
+      target.focus();
+      target.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    }
+  }
+
   return (
     <Dialog
       open
@@ -52,7 +92,7 @@ export function TaskEditor({
         <DialogHeader>
           <DialogTitle>{task ? '更新任务' : '情报转任务'}</DialogTitle>
           <DialogDescription>
-            关联情报与来源，记录负责人和执行结果。
+            关联情报与来源，记录负责人和执行结果。带 * 为必填项。
           </DialogDescription>
         </DialogHeader>
         {members.isPending ? (
@@ -61,27 +101,41 @@ export function TaskEditor({
           <ErrorState error={members.error} />
         ) : (
           <form
+            noValidate
             className="space-y-4"
             onSubmit={(event) => {
               event.preventDefault();
               const f = new FormData(event.currentTarget);
+              const rawDue = String(f.get('dueAt') ?? '').trim();
+              let dueAt: string | null = null;
+              if (rawDue) {
+                const parsedDue = new Date(rawDue);
+                if (Number.isNaN(parsedDue.getTime())) {
+                  const errors = { dueAt: '截止时间格式无效，请重新选择' };
+                  setFieldErrors(errors);
+                  focusFirstInvalid(errors);
+                  toast.error(errors.dueAt);
+                  return;
+                }
+                dueAt = parsedDue.toISOString();
+              }
               const value = {
-                title: f.get('title'),
-                kind: task?.kind ?? f.get('kind'),
-                channel: f.get('channel'),
-                assigneeId: f.get('assigneeId'),
-                dueAt: f.get('dueAt')
-                  ? new Date(String(f.get('dueAt'))).toISOString()
-                  : null,
-                priority: f.get('priority'),
+                title: String(f.get('title') ?? ''),
+                kind: task?.kind ?? String(f.get('kind') ?? 'content'),
+                channel: String(f.get('channel') ?? ''),
+                assigneeId,
+                dueAt,
+                priority: String(f.get('priority') ?? 'normal'),
               };
               const parsed = taskInput.safeParse(value);
               if (!parsed.success) {
-                toast.error(
-                  parsed.error.issues[0]?.message ?? '请检查填写内容',
-                );
+                const formatted = formatZodError(parsed.error);
+                setFieldErrors(formatted.fieldErrors);
+                focusFirstInvalid(formatted.fieldErrors);
+                toast.error(formatted.message);
                 return;
               }
+              setFieldErrors({});
               onSave({
                 ...parsed.data,
                 ...(task
@@ -94,20 +148,35 @@ export function TaskEditor({
             }}
           >
             <div className="space-y-2">
-              <Label htmlFor="task-title">任务名称</Label>
+              <Label htmlFor="task-title">
+                任务名称 <span className="text-destructive">*</span>
+              </Label>
               <Input
                 id="task-title"
                 name="title"
                 defaultValue={task?.title ?? title}
+                aria-invalid={Boolean(fieldErrors.title) || undefined}
+                onChange={() => {
+                  if (fieldErrors.title)
+                    setFieldErrors((prev) => ({ ...prev, title: '' }));
+                }}
                 required
                 minLength={2}
                 maxLength={200}
               />
+              {fieldErrors.title && (
+                <p role="alert" className="text-xs text-destructive">
+                  {fieldErrors.title}
+                </p>
+              )}
             </div>
             {!task && (
               <div className="space-y-2">
-                <Label>任务类型</Label>
+                <Label htmlFor="task-kind">
+                  任务类型 <span className="text-destructive">*</span>
+                </Label>
                 <ChoiceSelect
+                  id="task-kind"
                   label="任务类型"
                   name="kind"
                   defaultValue="content"
@@ -120,16 +189,31 @@ export function TaskEditor({
             )}
             <div className="grid gap-3 sm:grid-cols-2">
               <div className="space-y-2">
-                <Label>负责人</Label>
+                <Label htmlFor="task-assignee">
+                  负责人 <span className="text-destructive">*</span>
+                </Label>
                 <ChoiceSelect
+                  id="task-assignee"
                   label="负责人"
+                  placeholder="请选择负责人"
                   name="assigneeId"
-                  defaultValue={task?.assigneeId}
+                  value={assigneeId || undefined}
+                  invalid={Boolean(fieldErrors.assigneeId)}
+                  onValueChange={(nextValue) => {
+                    setSelectedAssigneeId(nextValue);
+                    if (fieldErrors.assigneeId)
+                      setFieldErrors((prev) => ({ ...prev, assigneeId: '' }));
+                  }}
                   options={members.data.map((m) => ({
                     value: m.id,
                     label: m.name,
                   }))}
                 />
+                {fieldErrors.assigneeId && (
+                  <p role="alert" className="text-xs text-destructive">
+                    {fieldErrors.assigneeId}
+                  </p>
+                )}
                 {task &&
                   !members.data.some((m) => m.id === task.assigneeId) && (
                     <p className="text-xs text-destructive">
@@ -138,8 +222,11 @@ export function TaskEditor({
                   )}
               </div>
               <div className="space-y-2">
-                <Label>优先级</Label>
+                <Label htmlFor="task-priority">
+                  优先级 <span className="text-destructive">*</span>
+                </Label>
                 <ChoiceSelect
+                  id="task-priority"
                   label="优先级"
                   name="priority"
                   defaultValue={task?.priority ?? 'normal'}
@@ -152,15 +239,27 @@ export function TaskEditor({
               </div>
             </div>
             <div className="space-y-2">
-              <Label htmlFor="task-channel">渠道</Label>
+              <Label htmlFor="task-channel">
+                渠道 <span className="text-destructive">*</span>
+              </Label>
               <Input
                 id="task-channel"
                 name="channel"
                 defaultValue={task?.channel ?? ''}
                 placeholder="例如 TikTok、Instagram、邮件"
+                aria-invalid={Boolean(fieldErrors.channel) || undefined}
+                onChange={() => {
+                  if (fieldErrors.channel)
+                    setFieldErrors((prev) => ({ ...prev, channel: '' }));
+                }}
                 required
                 maxLength={80}
               />
+              {fieldErrors.channel && (
+                <p role="alert" className="text-xs text-destructive">
+                  {fieldErrors.channel}
+                </p>
+              )}
             </div>
             <div className="space-y-2">
               <Label htmlFor="task-due">截止时间</Label>
@@ -168,6 +267,11 @@ export function TaskEditor({
                 id="task-due"
                 name="dueAt"
                 type="datetime-local"
+                aria-invalid={Boolean(fieldErrors.dueAt) || undefined}
+                onChange={() => {
+                  if (fieldErrors.dueAt)
+                    setFieldErrors((prev) => ({ ...prev, dueAt: '' }));
+                }}
                 defaultValue={
                   task?.dueAt
                     ? new Date(
@@ -179,6 +283,11 @@ export function TaskEditor({
                     : ''
                 }
               />
+              {fieldErrors.dueAt && (
+                <p role="alert" className="text-xs text-destructive">
+                  {fieldErrors.dueAt}
+                </p>
+              )}
             </div>
             {task && (
               <>

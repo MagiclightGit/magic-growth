@@ -2,13 +2,22 @@ import { productId as productSchema } from './products.js';
 import { z } from 'zod';
 
 export const COLLECTION_WORKFLOW_VERSION = 'research-to-intelligence/v2';
+export const INFORMATION_DATE_ERROR =
+  '日期无效，请使用 YYYY-MM-DD 或带时区的 ISO 时间';
+
 // Preserve date-only precision; never manufacture midnight for a calendar date.
-export const informationDate = z.union([
-  z.iso.date(),
-  z.iso.datetime({ offset: true }),
-]);
+export const informationDate = z.union(
+  [z.iso.date(), z.iso.datetime({ offset: true })],
+  { error: INFORMATION_DATE_ERROR },
+);
+
+export function informationDateComparable(value: string) {
+  const dateOnly = /^\d{4}-\d{2}-\d{2}$/.test(value);
+  return Date.parse(dateOnly ? `${value}T00:00:00Z` : value);
+}
+
 export const sourceTimeInput = z.object({
-  url: z.url(),
+  url: z.url({ error: '来源链接格式无效' }),
   fetchedAt: z.iso.datetime(),
   status: z.enum(['ok', 'unavailable']),
   publishedAt: informationDate.nullable(),
@@ -26,15 +35,19 @@ export const categorySchema = z.enum([
   'content',
 ]);
 export const webUrl = z
-  .url()
+  .url({ error: '请输入有效的 http(s) 网址' })
   .refine(
     (value) => ['https:', 'http:'].includes(new URL(value).protocol),
     '仅支持 HTTP(S) 来源',
   );
 export const evidenceInput = z.object({
   url: webUrl,
-  title: z.string().trim().max(300),
-  evidence: z.string().trim().min(1).max(2000),
+  title: z.string().trim().max(300, '来源标题不能超过 300 个字符'),
+  evidence: z
+    .string()
+    .trim()
+    .min(1, '请填写来源依据')
+    .max(2000, '来源依据不能超过 2000 个字符'),
 });
 export const verticalLabels = {
   tattoo: '纹身',
@@ -48,9 +61,17 @@ export const verticalSchema = z.enum(
   Object.keys(verticalLabels) as (keyof typeof verticalLabels)[],
 );
 
-export const candidateInput = z.object({
-  title: z.string().trim().min(2).max(200),
-  summary: z.string().trim().min(5).max(12000),
+export const candidateBaseInput = z.object({
+  title: z
+    .string()
+    .trim()
+    .min(2, '标题至少需要 2 个字符')
+    .max(200, '标题不能超过 200 个字符'),
+  summary: z
+    .string()
+    .trim()
+    .min(5, '摘要至少需要 5 个字符')
+    .max(12000, '摘要不能超过 12000 个字符'),
   product: productSchema,
   market: marketSchema,
   category: categorySchema,
@@ -63,8 +84,26 @@ export const candidateInput = z.object({
   language: z.string().trim().min(2).max(20).nullable(),
   tags: z.array(z.string().trim().min(1).max(40)).max(10),
   suggestedAction: z.string().trim().max(2000),
-  sources: z.array(evidenceInput).min(1).max(10),
+  sources: z
+    .array(evidenceInput)
+    .min(1, '至少保留 1 条来源与依据')
+    .max(10, '最多支持 10 条来源'),
 });
+
+export const candidateInput = candidateBaseInput.superRefine((value, ctx) => {
+  if (value.eventStartsAt && value.eventEndsAt) {
+    const start = informationDateComparable(value.eventStartsAt);
+    const end = informationDateComparable(value.eventEndsAt);
+    if (Number.isFinite(start) && Number.isFinite(end) && end < start) {
+      ctx.addIssue({
+        code: 'custom',
+        path: ['eventEndsAt'],
+        message: '活动结束日期不能早于开始日期',
+      });
+    }
+  }
+});
+
 export const extractionOutput = z.object({
   candidates: z.array(candidateInput).max(10),
 });
@@ -80,6 +119,23 @@ export const candidateStatus = z.enum(
   Object.keys(candidateStatusLabels) as (keyof typeof candidateStatusLabels)[],
 );
 export type CandidateStatus = z.infer<typeof candidateStatus>;
+
+export const extractionErrorCategoryLabels = {
+  no_valid_body: '未取得有效正文',
+  no_extractable_facts: '无可提炼事实',
+  config_missing: '服务未配置',
+  permission_denied: '权限不足或产品已归档',
+  parse_error: '模型输出格式异常',
+  source_validation: '来源校验未通过',
+  timeout: '整理请求超时',
+  model_error: '模型服务调用失败',
+  unknown: '处理异常',
+} as const;
+export type ExtractionErrorCategory =
+  keyof typeof extractionErrorCategoryLabels;
+export type ExtractionOutcome =
+  'candidates' | 'empty_no_body' | 'empty_no_facts';
+
 export interface Candidate extends CandidateInput {
   scoring?: import('./scoring.js').OpportunityScore | null;
   id: string;
@@ -93,15 +149,20 @@ export interface Candidate extends CandidateInput {
   intelligenceId: string | null;
   revision: number;
   createdAt: string;
+  updatedAt?: string;
 }
 export interface Extraction {
   id: string;
   runId: string;
   workflowVersion: string;
   status: 'queued' | 'running' | 'succeeded' | 'failed';
+  outcome?: ExtractionOutcome | null;
   generation: number;
   attempts: number;
   error: string | null;
+  errorCategory?: ExtractionErrorCategory | null;
+  lastAttemptAt?: string | null;
+  requestId?: string | null;
   completedAt: string | null;
 }
 export interface CandidateBatch {
@@ -125,7 +186,7 @@ export const reviewInput = z
   });
 export type CandidateReviewInput = z.infer<typeof reviewInput>;
 
-export const manualCandidateInput = candidateInput
+export const manualCandidateInput = candidateBaseInput
   .pick({
     title: true,
     summary: true,
@@ -169,12 +230,20 @@ export function canTransitionTask(from: TaskStatus, to: TaskStatus) {
   return from === to || taskTransitions[from].includes(to);
 }
 export const taskInput = z.object({
-  title: z.string().trim().min(2).max(200),
+  title: z
+    .string()
+    .trim()
+    .min(2, '请填写任务名称（至少 2 个字符）')
+    .max(200, '任务名称不能超过 200 个字符'),
   kind: taskKind,
-  channel: z.string().trim().min(1).max(80),
-  assigneeId: z.string().min(1).max(100),
-  dueAt: z.iso.datetime().nullable(),
-  priority: z.enum(['low', 'normal', 'high']),
+  channel: z
+    .string()
+    .trim()
+    .min(1, '请填写执行渠道')
+    .max(80, '渠道名称不能超过 80 个字符'),
+  assigneeId: z.string().min(1, '请选择负责人').max(100, '负责人标识格式无效'),
+  dueAt: z.iso.datetime({ error: '截止时间格式无效' }).nullable(),
+  priority: z.enum(['low', 'normal', 'high'], { error: '请选择优先级' }),
 });
 export const taskUpdateInput = taskInput
   .omit({ kind: true })

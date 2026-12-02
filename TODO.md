@@ -6,6 +6,20 @@
 
 ## 本轮交付与下一轮顺序
 
+2026-12-02 社媒视频中台与体验反馈（四入口重构，不沿用原型代码）：
+
+- 新增 `packages/contracts/src/studio.ts`、`feedback.ts`，`packages/database/src/schema/studio.ts`、`feedback.ts` 与迁移 `0029_volatile_secret_warriors.sql`（14 张持久化业务表：事件、观测、规则版本与预览、模板与版本、灵感、异步生产任务、视频与修订版本、发布回流、费用账本、调度窗口、体验反馈与截图）。
+- 新增外部视频生成与对象存储标准适配层（`packages/agent/src/video-provider.ts`：幂等提交、超时先查单、HMAC-SHA256 验签回调、签名下载）及 AI 脚本生成 + 确定性自动质检（`packages/agent/src/studio.ts`）；未配置 `VIDEO_PROVIDER_BASE_URL`/`VIDEO_PROVIDER_API_KEY` 前停留在真实“待提交”状态，不造假成片或假指标。
+- 新增后台 DST 兼容定时调度（`America/New_York` 美东 09:00 Top5 双角度 + 每 3 小时飙升追加与跨计划去重）、单日预算 pre-check 与预占/实扣账本、核心事实更新冻结旧片。
+- 侧栏统一为“社媒视频”四入口（视频库 `/studio/videos`、灵感库 `/studio/ideas` 并合并原“视频与创意参考”且保留 `/dramas` 重定向、套路与模板 `/studio/templates`、热度规则 `/studio/rules`），顶部新增全员“体验反馈”提交弹窗与管理员专属 `/feedback` 审阅页。
+
+2026-12-02 信息采集走查修复（F01–F11，F12 原已修复）：
+
+- F01/F02/F03：普通 Agent 研究开启 `read_page` 并接入空壳 HTML / noscript / JS 提示识别与 SSRF 安全受控匿名动态渲染回退；未取得正文记为 `source_unavailable`（不计有效来源）并在整理阶段识别为合法零条（`empty_no_body` / `empty_no_facts`）不自动重试；失败整理记录 `errorCategory` / `lastAttemptAt` / `requestId`、仅重试整理阶段且按来源与标题去重；研究列表、工作台概览与详情页头拆分展示执行/核对/整理状态及有效来源数、候选数。
+- F04/F05/F06：新增 `intelligence.first_collected_at`、`approved_at` 与 `intelligence_candidates.updated_at`（迁移 `0028_petite_otto_octavius.sql`），入库保留首次收集时间不再漂移；工作台概览“最新有效情报”默认排除不相关、展示状态与首次收集时间并带 `product`/`view=history`/`item` 直达详情；每日简报区分五类采集状态（未配置 / 未执行 / 采集失败 / 正常零新增 / 正常有新增），消除 `0/0 成功` 并显性呈现生成时间、窗口截止与社媒覆盖缺口。
+- F07–F11：前后端统一接入 `formatZodError` 中文业务校验与字段级定位（含负责人必填标记与聚焦、候选日期格式与活动结束不早于开始校验）；视频与创意参考新增弹窗继承当前素材类型并全面通用化文案；产品目录新增研究对象/目标用户/主要市场/示例问题/竞品关注示例配置及缺失提醒，研究/竞品/评分提示语随当前产品动态切换；情报详情去重并重构为四段式展示。
+- 校验状态：已通过 `pnpm build`、`pnpm typecheck`、`pnpm lint`、`pnpm format:check` 与 `pnpm test`（69 项单元测试 + Feishu 工作流测试）；本地 Postgres/Redis/API 未启动，尚未执行 `pnpm db:migrate` 与浏览器 `pnpm verify:ui` 截图回归。
+
 2026-11-17 个人追问：竞品与普通研究报告接入本人独立会话、固定报告快照、解读/联网研究模式、持久化后台回答、进度与来源、失败重试、分享预览及团队补充；管理员也不能直接读取他人会话。已用 OiiOii 实测两轮模型回答。详见 [报告追问](./docs/research-conversations.md)。个人会话已接入持久化滚动摘要。多人会话、跨会话记忆、分享撤回和补充研究转情报仍待扩展。
 
 2026-11-17 竞品链接交互：官网和历史证据链接按文字宽度显示，修复链接撑满整行导致空白区域误跳转；页面快照入口同步修复。

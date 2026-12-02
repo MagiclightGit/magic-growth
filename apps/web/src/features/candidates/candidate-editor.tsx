@@ -4,6 +4,7 @@ import {
   candidateInput,
   categoryLabels,
   claimTypeLabels,
+  formatZodError,
   verticalLabels,
   type Candidate,
   type CandidateInput,
@@ -21,6 +22,73 @@ import {
   DialogDescription,
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
+
+const fieldIdMap: Record<string, string> = {
+  title: 'candidate-title',
+  summary: 'candidate-summary',
+  publishedAt: 'published-at',
+  eventStartsAt: 'event-start',
+  eventEndsAt: 'event-end',
+  language: 'candidate-language',
+  tags: 'candidate-tags',
+  suggestedAction: 'candidate-action',
+};
+
+function DateOrIsoInput({
+  id,
+  name,
+  label,
+  value,
+  placeholder,
+  error,
+  onChange,
+}: {
+  id: string;
+  name: string;
+  label: string;
+  value: string;
+  placeholder: string;
+  error?: string;
+  onChange: (next: string) => void;
+}) {
+  const calendarValue = /^\d{4}-\d{2}-\d{2}/.test(value)
+    ? value.slice(0, 10)
+    : '';
+  return (
+    <div className="space-y-1.5">
+      <Label htmlFor={id}>{label}</Label>
+      <div className="flex gap-1.5">
+        <Input
+          id={id}
+          name={name}
+          value={value}
+          placeholder={placeholder}
+          aria-invalid={Boolean(error) || undefined}
+          onChange={(event) => onChange(event.target.value)}
+        />
+        <Input
+          type="date"
+          aria-label={`选择${label}`}
+          className="w-9 shrink-0 px-1.5"
+          value={calendarValue}
+          onChange={(event) => {
+            if (event.target.value) onChange(event.target.value);
+          }}
+        />
+      </div>
+      {error ? (
+        <p role="alert" className="text-xs text-destructive">
+          {error}
+        </p>
+      ) : (
+        <p className="text-[11px] text-muted-foreground">
+          格式：YYYY-MM-DD 或带时区的 ISO 时间（如 2026-11-25T10:00:00+08:00）
+        </p>
+      )}
+    </div>
+  );
+}
+
 export function CandidateEditor({
   candidate,
   busy,
@@ -34,6 +102,47 @@ export function CandidateEditor({
 }) {
   const { products } = useProducts();
   const [sources, setSources] = useState(candidate.sources);
+  const [publishedAt, setPublishedAt] = useState(candidate.publishedAt ?? '');
+  const [eventStartsAt, setEventStartsAt] = useState(
+    candidate.eventStartsAt ?? '',
+  );
+  const [eventEndsAt, setEventEndsAt] = useState(candidate.eventEndsAt ?? '');
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
+
+  function clearError(key: string) {
+    if (!fieldErrors[key]) return;
+    setFieldErrors((prev) => {
+      const next = { ...prev };
+      delete next[key];
+      return next;
+    });
+  }
+
+  function focusFirstInvalid(errors: Record<string, string>) {
+    for (const key of Object.keys(errors)) {
+      const directId = fieldIdMap[key];
+      if (directId) {
+        const element = document.getElementById(directId);
+        if (element) {
+          element.focus();
+          element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          return;
+        }
+      }
+      const sourceMatch = /^sources\.(\d+)\.(url|title|evidence)$/.exec(key);
+      if (sourceMatch) {
+        const element = document.getElementById(
+          `candidate-source-${sourceMatch[1]}-${sourceMatch[2]}`,
+        );
+        if (element) {
+          element.focus();
+          element.scrollIntoView({ behavior: 'smooth', block: 'center' });
+          return;
+        }
+      }
+    }
+  }
+
   return (
     <Dialog
       open
@@ -44,9 +153,12 @@ export function CandidateEditor({
       <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-2xl">
         <DialogHeader>
           <DialogTitle>编辑候选情报</DialogTitle>
-          <DialogDescription>核实摘要与依据后再入库。</DialogDescription>
+          <DialogDescription>
+            核实摘要与依据后再入库。带 * 为必填项。
+          </DialogDescription>
         </DialogHeader>
         <form
+          noValidate
           className="space-y-4"
           onSubmit={(event) => {
             event.preventDefault();
@@ -59,9 +171,9 @@ export function CandidateEditor({
               category: form.get('category'),
               claimType: form.get('claimType'),
               vertical: form.get('vertical') || undefined,
-              publishedAt: form.get('publishedAt') || null,
-              eventStartsAt: form.get('eventStartsAt') || null,
-              eventEndsAt: form.get('eventEndsAt') || null,
+              publishedAt: publishedAt.trim() || null,
+              eventStartsAt: eventStartsAt.trim() || null,
+              eventEndsAt: eventEndsAt.trim() || null,
               sourceTimes: candidate.sourceTimes?.filter((time) =>
                 sources.some((source) => source.url === time.url),
               ),
@@ -75,33 +187,55 @@ export function CandidateEditor({
             };
             const result = candidateInput.safeParse(raw);
             if (!result.success) {
-              toast.error(result.error.issues[0]?.message ?? '请检查填写内容');
+              const formatted = formatZodError(result.error);
+              setFieldErrors(formatted.fieldErrors);
+              focusFirstInvalid(formatted.fieldErrors);
+              toast.error(formatted.message);
               return;
             }
+            setFieldErrors({});
             onSave(result.data);
           }}
         >
           <div className="space-y-2">
-            <Label htmlFor="candidate-title">标题</Label>
+            <Label htmlFor="candidate-title">
+              标题 <span className="text-destructive">*</span>
+            </Label>
             <Input
               id="candidate-title"
               name="title"
               defaultValue={candidate.title}
+              aria-invalid={Boolean(fieldErrors.title) || undefined}
+              onChange={() => clearError('title')}
               required
               maxLength={200}
             />
+            {fieldErrors.title && (
+              <p role="alert" className="text-xs text-destructive">
+                {fieldErrors.title}
+              </p>
+            )}
           </div>
           <div className="space-y-2">
-            <Label htmlFor="candidate-summary">摘要</Label>
+            <Label htmlFor="candidate-summary">
+              摘要 <span className="text-destructive">*</span>
+            </Label>
             <Textarea
               id="candidate-summary"
               name="summary"
               defaultValue={candidate.summary}
+              aria-invalid={Boolean(fieldErrors.summary) || undefined}
+              onChange={() => clearError('summary')}
               required
               minLength={5}
               maxLength={12000}
               rows={5}
             />
+            {fieldErrors.summary && (
+              <p role="alert" className="text-xs text-destructive">
+                {fieldErrors.summary}
+              </p>
+            )}
           </div>
           <div className="grid gap-3 sm:grid-cols-2">
             <div className="space-y-2">
@@ -143,6 +277,7 @@ export function CandidateEditor({
               />
             </div>
             <div className="space-y-2">
+              <Label>所属行业</Label>
               <ChoiceSelect
                 label="所属行业"
                 name="vertical"
@@ -163,33 +298,43 @@ export function CandidateEditor({
                 )}
               />
             </div>
-            <div className="space-y-2">
-              <Label htmlFor="published-at">来源发布日期 / 时间</Label>
-              <Input
-                id="published-at"
-                name="publishedAt"
-                placeholder="2026-11-17 或带时区的 ISO 时间"
-                defaultValue={candidate.publishedAt ?? ''}
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="event-start">活动开始日期 / 时间</Label>
-              <Input
-                id="event-start"
-                name="eventStartsAt"
-                defaultValue={candidate.eventStartsAt ?? ''}
-                placeholder="2026-11-20"
-              />
-            </div>
-            <div className="space-y-2">
-              <Label htmlFor="event-end">活动结束日期 / 时间</Label>
-              <Input
-                id="event-end"
-                name="eventEndsAt"
-                defaultValue={candidate.eventEndsAt ?? ''}
-                placeholder="2026-11-22"
-              />
-            </div>
+            <DateOrIsoInput
+              id="published-at"
+              name="publishedAt"
+              label="来源发布日期 / 时间"
+              value={publishedAt}
+              placeholder="2026-11-25"
+              error={fieldErrors.publishedAt}
+              onChange={(next) => {
+                setPublishedAt(next);
+                clearError('publishedAt');
+              }}
+            />
+            <DateOrIsoInput
+              id="event-start"
+              name="eventStartsAt"
+              label="活动开始日期 / 时间"
+              value={eventStartsAt}
+              placeholder="2026-11-20"
+              error={fieldErrors.eventStartsAt}
+              onChange={(next) => {
+                setEventStartsAt(next);
+                clearError('eventStartsAt');
+                clearError('eventEndsAt');
+              }}
+            />
+            <DateOrIsoInput
+              id="event-end"
+              name="eventEndsAt"
+              label="活动结束日期 / 时间"
+              value={eventEndsAt}
+              placeholder="2026-11-22"
+              error={fieldErrors.eventEndsAt}
+              onChange={(next) => {
+                setEventEndsAt(next);
+                clearError('eventEndsAt');
+              }}
+            />
             <div className="space-y-2">
               <Label htmlFor="candidate-language">原文语言</Label>
               <Input
@@ -197,8 +342,15 @@ export function CandidateEditor({
                 name="language"
                 defaultValue={candidate.language ?? ''}
                 placeholder="未知"
+                aria-invalid={Boolean(fieldErrors.language) || undefined}
+                onChange={() => clearError('language')}
                 maxLength={20}
               />
+              {fieldErrors.language && (
+                <p role="alert" className="text-xs text-destructive">
+                  {fieldErrors.language}
+                </p>
+              )}
             </div>
           </div>
           <div className="space-y-2">
@@ -220,70 +372,106 @@ export function CandidateEditor({
             />
           </div>
           <fieldset className="space-y-3">
-            <legend className="mb-2 text-sm font-medium">来源与依据</legend>
-            {sources.map((source, index) => (
-              <div key={index} className="space-y-2 rounded-lg border p-3">
-                <Input
-                  aria-label={`来源 ${index + 1} 链接`}
-                  type="url"
-                  value={source.url}
-                  readOnly={
-                    !candidate.runId &&
-                    !candidate.collectionRunId &&
-                    index === 0
-                  }
-                  required
-                  onChange={(e) =>
-                    setSources(
-                      sources.map((v, i) =>
-                        i === index ? { ...v, url: e.target.value } : v,
-                      ),
-                    )
-                  }
-                />
-                <Input
-                  aria-label={`来源 ${index + 1} 标题`}
-                  value={source.title}
-                  maxLength={300}
-                  placeholder="来源标题"
-                  onChange={(e) =>
-                    setSources(
-                      sources.map((v, i) =>
-                        i === index ? { ...v, title: e.target.value } : v,
-                      ),
-                    )
-                  }
-                />
-                <Textarea
-                  aria-label={`来源 ${index + 1} 依据`}
-                  value={source.evidence}
-                  required
-                  maxLength={2000}
-                  onChange={(e) =>
-                    setSources(
-                      sources.map((v, i) =>
-                        i === index ? { ...v, evidence: e.target.value } : v,
-                      ),
-                    )
-                  }
-                />
-                {sources.length > 1 &&
-                  (candidate.runId ||
-                    candidate.collectionRunId ||
-                    index > 0) && (
-                    <Button
-                      type="button"
-                      variant="ghost"
-                      size="sm"
-                      onClick={() =>
-                        setSources(sources.filter((_, i) => i !== index))
+            <legend className="mb-2 text-sm font-medium">
+              来源与依据 <span className="text-destructive">*</span>
+            </legend>
+            {fieldErrors.sources && (
+              <p role="alert" className="text-xs text-destructive">
+                {fieldErrors.sources}
+              </p>
+            )}
+            {sources.map((source, index) => {
+              const urlError = fieldErrors[`sources.${index}.url`];
+              const evidenceError = fieldErrors[`sources.${index}.evidence`];
+              return (
+                <div key={index} className="space-y-2 rounded-lg border p-3">
+                  <div className="space-y-1">
+                    <Input
+                      id={`candidate-source-${index}-url`}
+                      aria-label={`来源 ${index + 1} 链接`}
+                      aria-invalid={Boolean(urlError) || undefined}
+                      type="url"
+                      placeholder="https://"
+                      value={source.url}
+                      readOnly={
+                        !candidate.runId &&
+                        !candidate.collectionRunId &&
+                        index === 0
                       }
-                    >
-                      移除来源
-                    </Button>
-                  )}
-              </div>
-            ))}
+                      required
+                      onChange={(e) => {
+                        clearError(`sources.${index}.url`);
+                        setSources(
+                          sources.map((v, i) =>
+                            i === index ? { ...v, url: e.target.value } : v,
+                          ),
+                        );
+                      }}
+                    />
+                    {urlError && (
+                      <p role="alert" className="text-xs text-destructive">
+                        {urlError}
+                      </p>
+                    )}
+                  </div>
+                  <Input
+                    id={`candidate-source-${index}-title`}
+                    aria-label={`来源 ${index + 1} 标题`}
+                    value={source.title}
+                    maxLength={300}
+                    placeholder="来源标题"
+                    onChange={(e) =>
+                      setSources(
+                        sources.map((v, i) =>
+                          i === index ? { ...v, title: e.target.value } : v,
+                        ),
+                      )
+                    }
+                  />
+                  <div className="space-y-1">
+                    <Textarea
+                      id={`candidate-source-${index}-evidence`}
+                      aria-label={`来源 ${index + 1} 依据`}
+                      aria-invalid={Boolean(evidenceError) || undefined}
+                      placeholder="填写可核验的来源摘录或依据（必填）"
+                      value={source.evidence}
+                      required
+                      maxLength={2000}
+                      onChange={(e) => {
+                        clearError(`sources.${index}.evidence`);
+                        setSources(
+                          sources.map((v, i) =>
+                            i === index
+                              ? { ...v, evidence: e.target.value }
+                              : v,
+                          ),
+                        );
+                      }}
+                    />
+                    {evidenceError && (
+                      <p role="alert" className="text-xs text-destructive">
+                        {evidenceError}
+                      </p>
+                    )}
+                  </div>
+                  {sources.length > 1 &&
+                    (candidate.runId ||
+                      candidate.collectionRunId ||
+                      index > 0) && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={() =>
+                          setSources(sources.filter((_, i) => i !== index))
+                        }
+                      >
+                        移除来源
+                      </Button>
+                    )}
+                </div>
+              );
+            })}
             {sources.length < 10 && (
               <Button
                 type="button"

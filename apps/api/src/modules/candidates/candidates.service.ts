@@ -33,6 +33,7 @@ const transport = (row: typeof growth.intelligenceCandidates.$inferSelect) => ({
   reviewReason: row.reviewReason,
   reviewedAt: row.reviewedAt,
   createdAt: row.createdAt,
+  updatedAt: row.updatedAt,
 });
 @Injectable()
 export class CandidatesService {
@@ -155,9 +156,13 @@ export class CandidatesService {
             .update(growth.researchExtractions)
             .set({
               status: 'queued',
+              outcome: null,
               generation: stage.generation + 1,
               attempts: 0,
               error: null,
+              errorCategory: null,
+              lastAttemptAt: null,
+              requestId: null,
               completedAt: null,
               createdBy: actorId,
             })
@@ -209,7 +214,12 @@ export class CandidatesService {
         throw new ConflictException('记录已更新，请刷新后重试');
       const [updated] = await tx
         .update(growth.intelligenceCandidates)
-        .set({ payload, status: 'pending', revision: revision + 1 })
+        .set({
+          payload,
+          status: 'pending',
+          revision: revision + 1,
+          updatedAt: new Date(),
+        })
         .where(eq(growth.intelligenceCandidates.id, id))
         .returning();
       await tx.insert(growth.auditLog).values({
@@ -298,6 +308,7 @@ export class CandidatesService {
                   eq(growth.intelligence.canonicalUrl, eventUrl),
                 ),
               );
+        const approvedAt = new Date();
         const [created] = existing
           ? []
           : await tx
@@ -319,6 +330,8 @@ export class CandidatesService {
                 },
                 status: 'verified',
                 createdBy: actorId,
+                firstCollectedAt: row.createdAt,
+                approvedAt,
               })
               .onConflictDoNothing()
               .returning();
@@ -338,7 +351,11 @@ export class CandidatesService {
         if (action === 'approve' && !created) {
           await tx
             .update(growth.intelligence)
-            .set({ status: 'verified', updatedAt: new Date() })
+            .set({
+              status: 'verified',
+              approvedAt,
+              updatedAt: approvedAt,
+            })
             .where(
               and(
                 eq(growth.intelligence.id, intelligenceId),
@@ -358,13 +375,15 @@ export class CandidatesService {
           )
           .onConflictDoNothing();
       }
+      const reviewedAt = new Date();
       const [updated] = await tx
         .update(growth.intelligenceCandidates)
         .set({
           status: target,
           intelligenceId,
           reviewedBy: actorId,
-          reviewedAt: new Date(),
+          reviewedAt,
+          updatedAt: reviewedAt,
           reviewReason: reason ?? null,
           revision: revision + 1,
         })

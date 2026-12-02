@@ -1,5 +1,9 @@
 import { ResearchDetailFrame } from './components/research-detail-frame';
-import { ProductField, useProducts } from '@/features/products/product-context';
+import {
+  ProductField,
+  ProductName,
+  useProducts,
+} from '@/features/products/product-context';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
@@ -13,7 +17,14 @@ import {
 import { Link, useSearchParams } from 'react-router';
 import { RunDetails } from './run-details';
 import { toast } from 'sonner';
-import { canWrite, type ResearchRun } from '@guangmo/contracts';
+import {
+  canWrite,
+  creativeTypeLabels,
+  isProductContextIncomplete,
+  productResearchPlaceholder,
+  summarizeResearchRun,
+  type ResearchRun,
+} from '@guangmo/contracts';
 import { integrationQuery, memberQuery, researchQuery } from '@/lib/queries';
 import { post, dateTime } from '@/lib/api';
 import { Button } from '@/components/ui/button';
@@ -28,20 +39,31 @@ import {
   ErrorState,
   PageHeading,
 } from '@/components/page-state';
-const labels = {
-  queued: '排队中',
-  running: '研究中',
-  succeeded: '已完成',
-  failed: '失败',
-};
+
+function initialGoalFromQuery() {
+  const sp = new URLSearchParams(window.location.search);
+  const template = sp.get('template');
+  if (template !== 'dramas' && template !== 'creatives') return '';
+  const creativeType = sp.get('creativeType') as
+    keyof typeof creativeTypeLabels | null;
+  const typeLabel =
+    creativeType && creativeType in creativeTypeLabels
+      ? creativeTypeLabels[creativeType]
+      : '热门视频与创意内容';
+  return `研究最近一周目标市场的${typeLabel}趋势。逐条记录内容标题、平台、市场、题材、开场钩子、节奏与叙事结构参考，附原始来源及发布时间。热度必须给出可核验的榜单或播放数据、观测时间、统计口径及原链接；无法取得标记未知，区分事实、估算和分析判断，不凭主观印象称为飙升。提出原创迁移方向，避免复制具体情节、台词或素材。`;
+}
+
 export default function ResearchPage() {
-  const { product } = useProducts();
-  const [researchProduct, setResearchProduct] = useState(product);
-  const [goal, setGoal] = useState(() =>
-    new URLSearchParams(window.location.search).get('template') === 'dramas'
-      ? '研究最近一周美国、英国、欧洲市场的热门与热度上升短剧。逐条记录剧名、平台、市场、题材、开场钩子、冲突结构、反转、节奏与叙事结构参考，附原始来源及发布时间。热度必须给出可核验的榜单或播放数据、观测时间、统计口径及原链接；无法取得标记未知，区分事实、估算和分析判断，不凭主观印象称为飙升。提出原创改编方向，避免复制具体情节、台词或素材。'
-      : '',
-  );
+  const { product, products } = useProducts();
+  const [productOverride, setProductOverride] = useState<{
+    scope: string;
+    value: string;
+  } | null>(null);
+  const researchProduct =
+    productOverride?.scope === product ? productOverride.value : product;
+  const setResearchProduct = (value: string) =>
+    setProductOverride({ scope: product, value });
+  const [goal, setGoal] = useState(initialGoalFromQuery);
   const [params, setParams] = useSearchParams();
   const selected = params.get('run');
   const setSelected = (id: string | null) =>
@@ -59,6 +81,11 @@ export default function ResearchPage() {
   const writable = canWrite(member.data?.role ?? 'viewer');
   const configured =
     integrations.data?.agentConfigured && integrations.data.queueAvailable;
+  const currentProductObj = products.find(
+    (item) => item.id === researchProduct,
+  );
+  const exampleQuestions = currentProductObj?.exampleQuestions ?? [];
+  const contextIncomplete = isProductContextIncomplete(currentProductObj);
   const create = useMutation({
     mutationFn: () =>
       post<ResearchRun>('/research', { goal, product: researchProduct }),
@@ -89,7 +116,7 @@ export default function ResearchPage() {
     <>
       <PageHeading
         title="Agent 研究"
-        description="输入问题，获取有来源的研究报告。"
+        description="输入问题，获取有来源的研究报告；列表实时反映核对完整性与情报整理状态。"
         action={
           <Button variant="outline" asChild>
             <Link to="/schedules">
@@ -99,11 +126,12 @@ export default function ResearchPage() {
           </Button>
         }
       />
-      {params.get('template') === 'dramas' && (
+      {(params.get('template') === 'dramas' ||
+        params.get('template') === 'creatives') && (
         <p className="mb-5 text-sm text-muted-foreground">
           报告完成后核实来源，在{' '}
           <Link className="underline" to={`/dramas?product=${product ?? ''}`}>
-            短剧参考
+            视频与创意参考
           </Link>{' '}
           整理结构与观测；需要每天研究，可在定时研究中使用本页目标。
         </p>
@@ -123,25 +151,59 @@ export default function ResearchPage() {
                 create.mutate();
               }}
             >
-              <div className="mb-4">
+              <div className="mb-4 space-y-2">
                 <ProductField
+                  key={researchProduct || 'empty'}
                   defaultValue={researchProduct}
                   onChange={setResearchProduct}
                 />
+                {contextIncomplete && currentProductObj && (
+                  <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warning-fg/20 bg-status-warning-bg/50 px-3 py-2 text-xs text-status-warning-fg">
+                    <span>
+                      「{currentProductObj.name}
+                      」尚未完善产品简介与研究背景（研究对象/目标用户/主要市场），建议补充以提升研究准确度。
+                    </span>
+                    <Link
+                      to="/products"
+                      className="shrink-0 font-medium underline underline-offset-4"
+                    >
+                      去产品目录补充配置
+                    </Link>
+                  </div>
+                )}
               </div>
-              <Label htmlFor="goal" className="mb-3">
+              <Label htmlFor="goal" className="mb-2 block">
                 研究目标
               </Label>
               <Textarea
                 id="goal"
                 className="min-h-36 resize-y leading-7"
-                placeholder="例如：美国纹身师常用哪些 AI 工具？对比功能、价格与来源。"
+                placeholder={productResearchPlaceholder(currentProductObj)}
                 value={goal}
                 onChange={(e) => setGoal(e.target.value)}
                 minLength={10}
                 maxLength={2000}
                 required
               />
+              {exampleQuestions.length > 0 && (
+                <div className="mt-2.5 flex flex-wrap items-center gap-1.5">
+                  <span className="text-xs text-muted-foreground">
+                    该产品示例问题：
+                  </span>
+                  {exampleQuestions.map((question, index) => (
+                    <Button
+                      key={index}
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      className="h-7 max-w-full truncate text-xs font-normal"
+                      onClick={() => setGoal(question)}
+                    >
+                      {question}
+                    </Button>
+                  ))}
+                </div>
+              )}
               <div className="mt-4 flex flex-wrap items-center justify-between gap-3">
                 <p className="text-xs text-muted-foreground">
                   可离开页面，稍后查看结果。
@@ -203,24 +265,41 @@ export default function ResearchPage() {
         <ErrorState error={runs.error} />
       ) : runs.data.length ? (
         <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
-          {runs.data.map((run) => (
-            <button
-              key={run.id}
-              className="rounded-xl border bg-card p-5 text-left transition-colors hover:bg-accent/40"
-              onClick={() => setSelected(run.id)}
-            >
-              <div className="flex items-center justify-between">
-                <Badge variant="outline">{labels[run.status]}</Badge>
-                <ArrowUpRight className="size-3.5 text-muted-foreground" />
-              </div>
-              <p className="mt-4 line-clamp-3 text-sm font-medium leading-6">
-                {run.goal}
-              </p>
-              <p className="mt-4 text-xs text-muted-foreground">
-                {dateTime(run.createdAt)}
-              </p>
-            </button>
-          ))}
+          {runs.data.map((run) => {
+            const presentation = summarizeResearchRun(run);
+            return (
+              <button
+                key={run.id}
+                className="flex flex-col justify-between rounded-xl border bg-card p-5 text-left transition-colors hover:bg-accent/40"
+                onClick={() => setSelected(run.id)}
+              >
+                <div>
+                  <div className="flex items-start justify-between gap-2">
+                    <Badge variant={presentation.variant}>
+                      {presentation.label}
+                    </Badge>
+                    <ArrowUpRight className="size-3.5 shrink-0 text-muted-foreground" />
+                  </div>
+                  <p className="mt-3 line-clamp-3 text-sm font-medium leading-6">
+                    {run.goal}
+                  </p>
+                  <p className="mt-2 text-xs leading-5 text-muted-foreground">
+                    {presentation.detail}
+                  </p>
+                </div>
+                <div className="mt-4 flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground tabular-nums">
+                  <span>
+                    {run.product ? (
+                      <ProductName id={run.product} />
+                    ) : (
+                      '待归属产品'
+                    )}
+                  </span>
+                  <span>{dateTime(run.createdAt)}</span>
+                </div>
+              </button>
+            );
+          })}
         </div>
       ) : (
         <EmptyState

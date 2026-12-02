@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import {
+  productOpportunityGoalPlaceholder,
   scoreBand,
   scoreContext,
   scoreKeys,
@@ -11,6 +12,7 @@ import {
   type ScoreContext,
   type ScoreTarget,
 } from '@guangmo/contracts';
+import { useProducts } from '@/features/products/product-context';
 import { post, dateTime } from '@/lib/api';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
@@ -72,6 +74,8 @@ export function OpportunityScorePanel({
   id: string;
   writable: boolean;
 }) {
+  const { products, product } = useProducts();
+  const currentProduct = products.find((item) => item.id === product);
   const [open, setOpen] = useState(false);
   const [context, setContext] = useState<ScoreContext>(
     score?.context ?? scoreContext.parse({}),
@@ -224,7 +228,7 @@ export function OpportunityScorePanel({
                 onChange={(e) =>
                   setContext({ ...context, growthGoal: e.target.value })
                 }
-                placeholder="例如：验证美国独立纹身师的获客选题"
+                placeholder={productOpportunityGoalPlaceholder(currentProduct)}
               />
             </div>
             <div className="space-y-2">

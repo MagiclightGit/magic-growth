@@ -1,5 +1,9 @@
 import { and, desc, eq, gt, gte, inArray, lte, sql } from 'drizzle-orm';
-import type { BriefContent, BriefEntry } from '@guangmo/contracts';
+import {
+  deriveBriefCollectionStatus,
+  type BriefContent,
+  type BriefEntry,
+} from '@guangmo/contracts';
 import type { Database } from './index.js';
 import { dailyBriefs } from './schema/briefs.js';
 import { collectionRuns, feedSources } from './schema/collection.js';
@@ -97,13 +101,17 @@ async function saveBrief(
         ),
       ),
     db
-      .select({ id: feedSources.id, name: feedSources.name })
+      .select({
+        id: feedSources.id,
+        name: feedSources.name,
+        enabled: feedSources.enabled,
+      })
       .from(feedSources)
-      .where(
-        and(eq(feedSources.product, product), eq(feedSources.enabled, true)),
-      ),
+      .where(eq(feedSources.product, product)),
   ]);
-  const runs = sources.length
+  const totalSourceCount = sources.length;
+  const enabledSources = sources.filter((source) => source.enabled);
+  const runs = enabledSources.length
     ? await db
         .selectDistinctOn([collectionRuns.sourceId])
         .from(collectionRuns)
@@ -111,7 +119,7 @@ async function saveBrief(
           and(
             inArray(
               collectionRuns.sourceId,
-              sources.map((source) => source.id),
+              enabledSources.map((source) => source.id),
             ),
             gte(collectionRuns.createdAt, window.windowStart),
             lte(collectionRuns.createdAt, window.windowEnd),
@@ -132,7 +140,11 @@ async function saveBrief(
   const content: BriefContent = {
     entries: [],
     leads: [],
-    coverage: sources.map((source) => {
+    totalSourceCount,
+    enabledSourceCount: enabledSources.length,
+    socialCoverageNote:
+      '社媒渠道暂未自动接入，仅覆盖已人工导入并核验的社媒线索。',
+    coverage: enabledSources.map((source) => {
       const run = latest.get(source.id);
       const completed = run?.completedAt && run.completedAt <= now;
       return {
@@ -189,6 +201,7 @@ async function saveBrief(
     counts.set(section, (counts.get(section) ?? 0) + 1);
     content.entries.push(entry);
   }
+  content.collectionStatus = deriveBriefCollectionStatus(content);
   await db
     .insert(dailyBriefs)
     .values({ ...window, product, content, createdAt: now })

@@ -5,6 +5,7 @@ import { toast } from 'sonner';
 import {
   canWrite,
   creativeTypeLabels,
+  formatZodError,
   verticalLabels,
   claimTypeLabels,
   dramaInput,
@@ -122,20 +123,33 @@ export default function DramasPage() {
         .toLowerCase()
         .includes(filter.toLowerCase()),
   );
+  const activeKindLabel =
+    kind && kind in creativeTypeLabels
+      ? creativeTypeLabels[kind as keyof typeof creativeTypeLabels]
+      : '';
+  const researchTemplateHref =
+    '/research?' +
+    new URLSearchParams({
+      ...(product ? { product } : {}),
+      template: 'creatives',
+      ...(kind ? { creativeType: kind } : {}),
+    });
   return (
     <>
       <PageHeading
         title="热门视频与创意参考"
-        description="记录作品、广告创意和短剧，比较热度观测并整理原创选题。"
+        description="记录作品展示、教程、门店营销、广告、短剧与音乐等创意素材，比较热度观测并整理原创选题。"
         action={
           <div className="flex gap-2">
             <Button asChild variant="outline">
-              <Link to={`/research?product=${product ?? ''}&template=dramas`}>
-                研究短剧趋势
+              <Link to={researchTemplateHref}>
+                {activeKindLabel
+                  ? `研究${activeKindLabel}趋势`
+                  : '研究内容趋势'}
               </Link>
             </Button>
             {writable && (
-              <Button onClick={() => setCreating(true)}>添加参考</Button>
+              <Button onClick={() => setCreating(true)}>添加内容参考</Button>
             )}
           </div>
         }
@@ -210,7 +224,7 @@ export default function DramasPage() {
       )}
       <div className="mb-4 flex flex-wrap items-center gap-4">
         <Field
-          label="搜索剧名 / 平台 / 题材 / 市场"
+          label="搜索内容标题 / 平台 / 题材 / 市场"
           value={filter}
           onChange={(e) => setFilter(e.target.value)}
         />
@@ -229,8 +243,14 @@ export default function DramasPage() {
         <ErrorState error={list.error} />
       ) : !rows?.length ? (
         <EmptyState
-          title={filter || rising ? '没有匹配的短剧' : '还没有短剧参考'}
-          description="从研究中发现短剧，核实来源后记录结构与观测数据。"
+          title={
+            filter || rising
+              ? `没有匹配的${activeKindLabel || '内容参考'}`
+              : activeKindLabel
+                ? `还没有${activeKindLabel}参考`
+                : '还没有内容参考'
+          }
+          description="从研究中发现视频、教程、广告、门店营销或短剧参考，核实来源后记录结构与观测数据。"
         />
       ) : (
         <div className="overflow-x-auto rounded-lg border bg-card">
@@ -238,7 +258,7 @@ export default function DramasPage() {
             <thead className="border-b bg-muted/40 text-left">
               <tr>
                 {[
-                  '剧名 / 平台',
+                  '内容标题 / 平台',
                   '产品 · 市场',
                   '题材',
                   '热度趋势',
@@ -255,6 +275,11 @@ export default function DramasPage() {
               {rows.map((d) => (
                 <tr key={d.id} className="border-b last:border-0">
                   <td className="max-w-64 p-4">
+                    <div className="mb-1">
+                      <Badge variant="neutral">
+                        {creativeTypeLabels[d.creativeType ?? 'drama']}
+                      </Badge>
+                    </div>
                     <button
                       className="text-left font-medium hover:underline"
                       onClick={() => select(d.id)}
@@ -303,13 +328,17 @@ export default function DramasPage() {
       <Dialog open={creating} onOpenChange={setCreating}>
         <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-2xl">
           <DialogHeader>
-            <DialogTitle>添加短剧参考</DialogTitle>
+            <DialogTitle>添加内容参考</DialogTitle>
             <DialogDescription>
-              保留原始来源，未知字段可留空。
+              {activeKindLabel
+                ? `已按当前筛选默认选择「${activeKindLabel}」，保存前可调整；未知字段可留空。`
+                : '请选择素材类型并保留原始来源，未知字段可留空。'}
             </DialogDescription>
           </DialogHeader>
           <DramaForm
+            key={kind || 'all'}
             product={product}
+            defaultCreativeType={kind}
             sourceUrl={source}
             sourceNote={
               fromRun
@@ -329,7 +358,7 @@ export default function DramasPage() {
       >
         <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-3xl">
           <DialogHeader>
-            <DialogTitle>{detail.data?.title ?? '短剧详情'}</DialogTitle>
+            <DialogTitle>{detail.data?.title ?? '内容参考详情'}</DialogTitle>
             <DialogDescription>
               核实来源与结构，再转为原创任务。
             </DialogDescription>
@@ -408,6 +437,7 @@ export default function DramasPage() {
 function DramaForm({
   existing,
   product,
+  defaultCreativeType,
   busy,
   onSave,
   sourceUrl,
@@ -417,12 +447,17 @@ function DramaForm({
   sourceUrl?: string;
   sourceNote?: string;
   product?: string;
+  defaultCreativeType?: string;
   busy: boolean;
   onSave: (data: unknown) => void;
 }) {
-  const [creativeType, setCreativeType] = useState(
-    existing?.creativeType ?? 'drama',
+  const [creativeType, setCreativeType] = useState<string>(
+    existing?.creativeType ??
+      (defaultCreativeType && defaultCreativeType in creativeTypeLabels
+        ? defaultCreativeType
+        : ''),
   );
+  const [typeError, setTypeError] = useState('');
   const visibleStructures =
     creativeType === 'drama'
       ? Object.entries(structures)
@@ -431,12 +466,20 @@ function DramaForm({
         );
   return (
     <form
+      noValidate
       className="space-y-4"
       onSubmit={(e) => {
         e.preventDefault();
+        if (!creativeType || !(creativeType in creativeTypeLabels)) {
+          setTypeError('请选择素材类型');
+          toast.error('请选择素材类型');
+          return;
+        }
+        setTypeError('');
         const f = new FormData(e.currentTarget);
         const raw: Record<string, unknown> = {
           ...Object.fromEntries(f),
+          creativeType,
           product: existing?.product ?? f.get('product'),
         };
         for (const key of Object.keys(structures))
@@ -445,7 +488,8 @@ function DramaForm({
         raw.vertical = f.get('vertical') || undefined;
         const parsed = dramaInput.safeParse(raw);
         if (!parsed.success) {
-          toast.error(parsed.error.issues[0]?.message ?? '请检查填写内容');
+          const formatted = formatZodError(parsed.error);
+          toast.error(formatted.message);
           return;
         }
         if (existing) {
@@ -457,29 +501,41 @@ function DramaForm({
     >
       {!existing && <ProductField defaultValue={product} />}
       <Field
-        label={creativeType === 'drama' ? '剧名' : '素材标题'}
+        label="内容标题 *"
         name="title"
         defaultValue={existing?.title}
+        placeholder="填写视频、教程、广告或短剧标题"
         required
         minLength={2}
         maxLength={200}
       />
       <label className="block space-y-2 text-sm">
-        <span>素材类型</span>
+        <span>
+          素材类型 <span className="text-destructive">*</span>
+        </span>
         <select
           name="creativeType"
+          required
+          aria-invalid={Boolean(typeError) || undefined}
           className="h-9 w-full rounded-md border bg-background px-3"
           value={creativeType}
-          onChange={(event) =>
-            setCreativeType(event.target.value as typeof creativeType)
-          }
+          onChange={(event) => {
+            setCreativeType(event.target.value);
+            if (event.target.value) setTypeError('');
+          }}
         >
+          <option value="">请选择素材类型</option>
           {Object.entries(creativeTypeLabels).map(([key, label]) => (
             <option key={key} value={key}>
               {label}
             </option>
           ))}
         </select>
+        {typeError && (
+          <p role="alert" className="text-xs text-destructive">
+            {typeError}
+          </p>
+        )}
       </label>
       <div className="grid gap-3 sm:grid-cols-2">
         <Field

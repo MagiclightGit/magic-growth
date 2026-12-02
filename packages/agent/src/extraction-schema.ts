@@ -1,14 +1,14 @@
 import { z } from 'zod';
-import { candidateInput, extractionOutput } from '@guangmo/contracts';
+import { candidateBaseInput, extractionOutput } from '@guangmo/contracts';
 
 // Some OpenAI-compatible relays reject JSON Schema's URI/date-time formats.
 // Use plain strings on the wire, then enforce the full domain contract locally.
 export const extractionModelOutput = extractionOutput.extend({
-  candidates: extractionOutput.shape.candidates.element
+  candidates: candidateBaseInput
     .omit({ sourceTimes: true, eventStartsAt: true, eventEndsAt: true })
     .extend({
       publishedAt: z.string().nullable(),
-      sources: candidateInput.shape.sources.element
+      sources: candidateBaseInput.shape.sources.element
         .extend({ url: z.string() })
         .array()
         .min(1)
