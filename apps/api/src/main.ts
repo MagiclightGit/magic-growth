@@ -10,6 +10,16 @@ const app = await NestFactory.create(AppModule, { bodyParser: false });
 app.use(helmet());
 app.enableCors({ origin: env.WEB_ORIGIN, credentials: true });
 app.use('/api/auth', toNodeHandler(app.get(AuthService).auth));
+app.use('/api/feedback', express.json({ limit: '11mb' }));
+app.use(
+  '/api/studio/webhooks/video-provider',
+  express.json({
+    limit: '256kb',
+    verify: (req, _res, buf) => {
+      (req as { rawBody?: string }).rawBody = buf.toString('utf8');
+    },
+  }),
+);
 app.use(express.json({ limit: '128kb' }));
 app.setGlobalPrefix('api');
 app.enableShutdownHooks();

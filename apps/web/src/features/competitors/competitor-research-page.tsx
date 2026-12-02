@@ -13,6 +13,9 @@ import {
   competitorProfileInput,
   competitorRelationship,
   competitorRelationshipLabels,
+  formatZodError,
+  isProductContextIncomplete,
+  productCompetitorFocusPlaceholder,
   type CompetitorProfile,
   type CompetitorProfileDetail,
   type CompetitorRunDetail,
@@ -359,6 +362,12 @@ function ProfileForm({
   busy: boolean;
   onSave: (v: unknown) => void;
 }) {
+  const { products } = useProducts();
+  const [selectedProductId, setSelectedProductId] = useState(
+    existing?.product ?? product ?? '',
+  );
+  const selectedProduct = products.find((p) => p.id === selectedProductId);
+  const contextIncomplete = isProductContextIncomplete(selectedProduct);
   return (
     <form
       className="space-y-4"
@@ -377,7 +386,7 @@ function ProfileForm({
         };
         const parsed = competitorProfileInput.safeParse(raw);
         if (!parsed.success) {
-          toast.error(parsed.error.issues[0]?.message ?? '请检查配置');
+          toast.error(formatZodError(parsed.error).message);
           return;
         }
         if (existing) {
@@ -387,7 +396,23 @@ function ProfileForm({
         } else onSave(parsed.data);
       }}
     >
-      {!existing && <ProductField defaultValue={product} />}
+      {!existing && (
+        <ProductField
+          defaultValue={selectedProductId}
+          onChange={setSelectedProductId}
+        />
+      )}
+      {contextIncomplete && selectedProduct && (
+        <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-warning-fg/20 bg-status-warning-bg/50 px-3 py-2 text-xs text-status-warning-fg">
+          <span>
+            「{selectedProduct.name}
+            」暂未配置产品简介与研究背景，竞品分析将缺少我方产品定位参照。
+          </span>
+          <Link to="/products" className="font-medium underline">
+            去补充配置
+          </Link>
+        </div>
+      )}
       <Field
         label="竞品名称"
         name="name"
@@ -433,7 +458,7 @@ function ProfileForm({
           defaultValue={existing?.focus}
           rows={3}
           maxLength={3000}
-          placeholder="例如：视频生成能力、套餐调整、欧美广告创意与付费用户反馈"
+          placeholder={productCompetitorFocusPlaceholder(selectedProduct)}
         />
       </label>
       <label className="block space-y-2 text-sm">

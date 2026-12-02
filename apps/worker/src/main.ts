@@ -1,6 +1,7 @@
 import { reconcileOutreach } from './workflows/outreach.js';
 import { reconcileCreatorDiscovery } from './workflows/creator-discovery.js';
 import { reconcileContactVerification } from './workflows/contact-verification.js';
+import { reconcileStudioJobs } from './workflows/studio.js';
 import {
   executeCollection,
   failCollection,
@@ -26,7 +27,7 @@ import {
   failExtraction,
   extractionJobId,
 } from './workflows/extraction.js';
-import { Queue, Worker, type Job } from 'bullmq';
+import { Queue, UnrecoverableError, Worker, type Job } from 'bullmq';
 import { Redis } from 'ioredis';
 import { and, eq, inArray } from 'drizzle-orm';
 import { z } from 'zod';
@@ -54,6 +55,11 @@ const env = z
     OPENAI_API_KEY: z.string().optional(),
     OPENAI_BASE_URL: z.union([z.url(), z.literal('')]).optional(),
     RESEARCH_MODEL: z.string().optional(),
+    VIDEO_PROVIDER_BASE_URL: z.union([z.url(), z.literal('')]).optional(),
+    VIDEO_PROVIDER_API_KEY: z.string().optional(),
+    VIDEO_PROVIDER_WEBHOOK_SECRET: z.string().optional(),
+    MEDIA_STORAGE_BASE_URL: z.union([z.url(), z.literal('')]).optional(),
+    MEDIA_STORAGE_API_KEY: z.string().optional(),
   })
   .parse(process.env);
 const { db, pool } = createDatabase(env.DATABASE_URL);
@@ -219,7 +225,8 @@ worker.on('failed', (job: Job<ResearchJob> | undefined, error: Error) => {
           generation: job.data.generation ?? 0,
         },
         job.attemptsMade,
-        job.attemptsMade >= (job.opts.attempts ?? 1),
+        error instanceof UnrecoverableError ||
+          job.attemptsMade >= (job.opts.attempts ?? 1),
         error,
       );
       return;
@@ -453,15 +460,47 @@ function pollContactVerification() {
 }
 const verificationTimer = setInterval(pollContactVerification, 15000);
 pollContactVerification();
+let studioTick: Promise<void> | undefined;
+function pollStudio() {
+  if (studioTick) return;
+  studioTick = reconcileStudioJobs(
+    db,
+    {
+      apiKey: env.OPENAI_API_KEY,
+      baseURL: env.OPENAI_BASE_URL || undefined,
+      model: env.RESEARCH_MODEL,
+    },
+    {
+      baseUrl: env.VIDEO_PROVIDER_BASE_URL || undefined,
+      apiKey: env.VIDEO_PROVIDER_API_KEY || undefined,
+      webhookSecret: env.VIDEO_PROVIDER_WEBHOOK_SECRET || undefined,
+      mediaStorageBaseUrl: env.MEDIA_STORAGE_BASE_URL || undefined,
+      mediaStorageApiKey: env.MEDIA_STORAGE_API_KEY || undefined,
+    },
+  )
+    .catch((error: unknown) =>
+      console.error(
+        'Studio reconciliation failed:',
+        error instanceof Error ? error.name : 'UnknownError',
+      ),
+    )
+    .finally(() => {
+      studioTick = undefined;
+    });
+}
+const studioTimer = setInterval(pollStudio, 15000);
+pollStudio();
 console.log('Guangmo research worker started.');
 async function shutdown() {
   clearInterval(timer);
   clearInterval(outreachTimer);
   clearInterval(discoveryTimer);
   clearInterval(verificationTimer);
+  clearInterval(studioTimer);
   await outreachTick;
   await discoveryTick;
   await verificationTick;
+  await studioTick;
   await worker.close();
   await queue.close();
   connection.disconnect();

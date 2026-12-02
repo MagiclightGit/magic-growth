@@ -144,6 +144,7 @@ export function ProductWorkspace({
                   'batch',
                   'creator',
                   'drama',
+                  'video',
                 ])
                   params.delete(key);
                 if (next) params.set('product', next);

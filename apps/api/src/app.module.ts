@@ -1,6 +1,8 @@
 import { OutreachModule } from './modules/outreach/outreach.module.js';
 import { SourcesModule } from './modules/sources/sources.module.js';
 import { BriefsModule } from './modules/briefs/briefs.module.js';
+import { StudioModule } from './modules/studio/studio.module.js';
+import { FeedbackModule } from './modules/feedback/feedback.module.js';
 import { ResearchConversationsModule } from './modules/research-conversations/research-conversations.module.js';
 import { CompetitorsModule } from './modules/competitors/competitors.module.js';
 import { DramasModule } from './modules/dramas/dramas.module.js';
@@ -34,6 +36,8 @@ import { ResearchModule } from './modules/research/research.module.js';
     ScoringModule,
     SourcesModule,
     BriefsModule,
+    StudioModule,
+    FeedbackModule,
   ],
   controllers: [HealthController, ProfileController, MembersController],
   providers: [{ provide: APP_GUARD, useClass: AuthGuard }],

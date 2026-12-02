@@ -8,6 +8,7 @@ import {
   type Database,
 } from '@guangmo/database';
 import {
+  buildProductResearchContext,
   COLLECTION_WORKFLOW_VERSION,
   type ResearchEventData,
 } from '@guangmo/contracts';
@@ -111,7 +112,7 @@ export async function executeResearch(
     .from(catalog.products)
     .where(eq(catalog.products.id, run.product!));
   const result = await research({
-    goal: `所属产品：${product!.name}。产品背景：${product!.description}\n研究目标：${run.goal}`,
+    goal: `${buildProductResearchContext(product)}\n研究目标：${run.goal}`,
     apiKey: model.apiKey,
     baseURL: model.baseURL || undefined,
     model: model.model,

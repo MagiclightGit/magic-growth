@@ -11,5 +11,10 @@ export const env = z
     OPENAI_API_KEY: z.string().optional(),
     OPENAI_BASE_URL: z.union([z.url(), z.literal('')]).optional(),
     RESEARCH_MODEL: z.string().optional(),
+    VIDEO_PROVIDER_BASE_URL: z.union([z.url(), z.literal('')]).optional(),
+    VIDEO_PROVIDER_API_KEY: z.string().optional(),
+    VIDEO_PROVIDER_WEBHOOK_SECRET: z.string().optional(),
+    MEDIA_STORAGE_BASE_URL: z.union([z.url(), z.literal('')]).optional(),
+    MEDIA_STORAGE_API_KEY: z.string().optional(),
   })
   .parse(process.env);

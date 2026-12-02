@@ -5,6 +5,7 @@ import {
   SelectTrigger,
   SelectValue,
 } from './ui/select';
+import { cn } from '@/lib/utils';
 export function ChoiceSelect({
   options,
   label,
@@ -14,6 +15,8 @@ export function ChoiceSelect({
   defaultValue,
   onValueChange,
   disabled,
+  invalid,
+  placeholder,
 }: {
   options: readonly { value: string; label: string }[];
   label: string;
@@ -23,6 +26,8 @@ export function ChoiceSelect({
   defaultValue?: string;
   onValueChange?: (value: string) => void;
   disabled?: boolean;
+  invalid?: boolean;
+  placeholder?: string;
 }) {
   return (
     <Select
@@ -32,8 +37,16 @@ export function ChoiceSelect({
       onValueChange={onValueChange}
       disabled={disabled}
     >
-      <SelectTrigger id={id} aria-label={label} className="w-full min-w-0">
-        <SelectValue placeholder={label} />
+      <SelectTrigger
+        id={id}
+        aria-label={label}
+        aria-invalid={invalid || undefined}
+        className={cn(
+          'w-full min-w-0',
+          invalid && 'border-destructive focus-visible:ring-destructive/30',
+        )}
+      >
+        <SelectValue placeholder={placeholder ?? label} />
       </SelectTrigger>
       <SelectContent position="popper" sideOffset={4}>
         {options.map((option) => (

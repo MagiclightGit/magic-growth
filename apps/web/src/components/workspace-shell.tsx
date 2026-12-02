@@ -5,22 +5,27 @@ import { useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   CalendarClock,
   CheckSquare,
-  Clapperboard,
   ClipboardCheck,
   Eye,
   FileText,
+  Film,
   Inbox,
+  Layers,
   LayoutGrid,
+  Lightbulb,
   LogOut,
   Mail,
   Menu,
+  MessageSquareText,
   Moon,
   Package,
   Search,
   Settings,
+  SlidersHorizontal,
   Sun,
   Users,
 } from 'lucide-react';
+import { FeedbackTrigger } from '@/features/feedback/feedback-dialog';
 import { memberQuery } from '@/lib/queries';
 import { authClient } from '@/lib/auth-client';
 import { ApiError } from '@/lib/api';
@@ -64,7 +69,15 @@ const navGroups: NavGroup[] = [
       { path: '/intelligence', label: '情报收件箱', icon: Inbox },
       { path: '/candidates', label: '候选审核', icon: ClipboardCheck },
       { path: '/competitors', label: '竞品监控', icon: Eye },
-      { path: '/dramas', label: '视频与创意参考', icon: Clapperboard },
+    ],
+  },
+  {
+    title: '社媒视频',
+    items: [
+      { path: '/studio/videos', label: '视频库', icon: Film },
+      { path: '/studio/ideas', label: '灵感库', icon: Lightbulb },
+      { path: '/studio/templates', label: '套路与模板', icon: Layers },
+      { path: '/studio/rules', label: '热度规则', icon: SlidersHorizontal },
     ],
   },
   {
@@ -75,6 +88,12 @@ const navGroups: NavGroup[] = [
       { path: '/products', label: '产品目录', icon: Package },
       { path: '/settings', label: '接入与设置', icon: Settings },
       { path: '/members', label: '团队成员', icon: Users, adminOnly: true },
+      {
+        path: '/feedback',
+        label: '体验反馈',
+        icon: MessageSquareText,
+        adminOnly: true,
+      },
     ],
   },
 ];
@@ -272,6 +291,7 @@ export default function WorkspaceShell() {
             </span>
           </div>
           <div className="flex items-center gap-2">
+            <FeedbackTrigger />
             <Badge variant="neutral" className="hidden sm:inline-flex">
               {roleLabels[user.role] ?? user.role}
             </Badge>

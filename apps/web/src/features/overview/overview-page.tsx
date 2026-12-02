@@ -12,13 +12,19 @@ import {
   Loading,
   PageHeading,
 } from '@/components/page-state';
-import { categoryLabels } from '@guangmo/contracts';
+import {
+  categoryLabels,
+  summarizeResearchRun,
+  type IntelligenceItem,
+} from '@guangmo/contracts';
 
-const runStatusMeta = {
-  queued: { label: '排队中', variant: 'neutral' as const },
-  running: { label: '研究中', variant: 'info' as const },
-  succeeded: { label: '已完成', variant: 'success' as const },
-  failed: { label: '失败', variant: 'danger' as const },
+const intelligenceStatusMeta: Record<
+  IntelligenceItem['status'],
+  { label: string; variant: 'warning' | 'success' | 'neutral' }
+> = {
+  pending: { label: '待确认', variant: 'warning' },
+  verified: { label: '已确认', variant: 'success' },
+  irrelevant: { label: '不相关', variant: 'neutral' },
 };
 
 export default function OverviewPage() {
@@ -61,7 +67,7 @@ export default function OverviewPage() {
     <>
       <PageHeading
         title="工作台概览"
-        description="汇总当前授权产品范围内的情报积压与近期研究进展。"
+        description="汇总当前授权产品范围内的有效情报与近期研究进展。"
         action={
           <>
             <Button variant="outline" asChild>
@@ -117,9 +123,16 @@ export default function OverviewPage() {
       <div className="grid gap-4 xl:grid-cols-[1.55fr_1fr]">
         <section className="overflow-hidden rounded-lg border bg-card">
           <div className="flex items-center justify-between border-b px-4 py-2.5">
-            <h2 className="text-sm font-semibold text-foreground">最新情报</h2>
+            <div>
+              <h2 className="text-sm font-semibold text-foreground">
+                最新有效情报
+              </h2>
+              <p className="text-[11px] text-muted-foreground">
+                默认隐藏已标记“不相关”的记录
+              </p>
+            </div>
             <Button variant="ghost" size="sm" asChild>
-              <Link to="/intelligence" className="text-primary">
+              <Link to="/intelligence?view=history" className="text-primary">
                 查看全部
                 <ArrowRight className="size-3.5" />
               </Link>
@@ -127,34 +140,51 @@ export default function OverviewPage() {
           </div>
           {data.recentItems.length ? (
             <div className="divide-y">
-              {data.recentItems.map((item) => (
-                <Link
-                  to={`/intelligence?item=${item.id}`}
-                  key={item.id}
-                  className="block px-4 py-3 transition-colors hover:bg-primary-soft/30"
-                >
-                  <div className="mb-1 flex flex-wrap items-center gap-2">
-                    <Badge variant="info">
-                      {categoryLabels[item.category]}
-                    </Badge>
-                    <span className="text-xs text-muted-foreground">
-                      <ProductName id={item.product} /> · {item.market}
-                    </span>
-                  </div>
-                  <p className="text-[13px] font-medium text-foreground">
-                    {item.title}
-                  </p>
-                  <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">
-                    {item.summary}
-                  </p>
-                </Link>
-              ))}
+              {data.recentItems.map((item) => {
+                const statusMeta = intelligenceStatusMeta[item.status];
+                const collectedAt = item.firstCollectedAt ?? item.createdAt;
+                const detailParams = new URLSearchParams({
+                  product: item.product,
+                  view: 'history',
+                  item: item.id,
+                });
+                return (
+                  <Link
+                    to={`/intelligence?${detailParams}`}
+                    key={item.id}
+                    className="block px-4 py-3 transition-colors hover:bg-primary-soft/30"
+                  >
+                    <div className="mb-1 flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant="info">
+                          {categoryLabels[item.category]}
+                        </Badge>
+                        <Badge variant={statusMeta.variant}>
+                          {statusMeta.label}
+                        </Badge>
+                        <span className="text-xs text-muted-foreground">
+                          <ProductName id={item.product} /> · {item.market}
+                        </span>
+                      </div>
+                      <span className="text-[11px] tabular-nums text-muted-foreground">
+                        首次收集 {dateTime(collectedAt)}
+                      </span>
+                    </div>
+                    <p className="text-[13px] font-medium text-foreground">
+                      {item.title}
+                    </p>
+                    <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">
+                      {item.summary}
+                    </p>
+                  </Link>
+                );
+              })}
             </div>
           ) : (
             <div className="p-4">
               <EmptyState
-                title="暂无情报"
-                description="录入或采集线索后，已核实情报会显示在这里。"
+                title="暂无有效情报"
+                description="录入或采集线索并审核后，最新有效与待确认情报会显示在这里。"
                 action={
                   <Button size="sm" variant="outline" asChild>
                     <Link to="/intelligence">
@@ -181,14 +211,18 @@ export default function OverviewPage() {
           {data.recentRuns.length ? (
             <div className="divide-y">
               {data.recentRuns.map((run) => {
-                const meta = runStatusMeta[run.status];
+                const meta = summarizeResearchRun(run);
+                const runParams = new URLSearchParams({
+                  run: run.id,
+                  ...(run.product ? { product: run.product } : {}),
+                });
                 return (
                   <Link
-                    to={`/research?run=${run.id}`}
+                    to={`/research?${runParams}`}
                     key={run.id}
                     className="block px-4 py-3 transition-colors hover:bg-primary-soft/30"
                   >
-                    <div className="flex items-center justify-between gap-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2">
                       <Badge variant={meta.variant}>{meta.label}</Badge>
                       <span className="text-xs tabular-nums text-muted-foreground">
                         {dateTime(run.createdAt)}
@@ -196,6 +230,9 @@ export default function OverviewPage() {
                     </div>
                     <p className="mt-1.5 line-clamp-2 text-[13px] text-foreground">
                       {run.goal}
+                    </p>
+                    <p className="mt-1 text-xs text-muted-foreground">
+                      {meta.detail}
                     </p>
                   </Link>
                 );

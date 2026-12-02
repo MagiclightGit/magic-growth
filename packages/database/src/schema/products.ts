@@ -3,6 +3,7 @@ import {
   text,
   timestamp,
   boolean,
+  jsonb,
   primaryKey,
   index,
 } from 'drizzle-orm/pg-core';
@@ -11,6 +12,16 @@ export const products = pgTable('products', {
   id: text('id').primaryKey(),
   name: text('name').notNull(),
   description: text('description').notNull().default(''),
+  researchSubject: text('research_subject').notNull().default(''),
+  targetUsers: text('target_users').notNull().default(''),
+  primaryMarkets: text('primary_markets').notNull().default(''),
+  exampleQuestions: jsonb('example_questions')
+    .$type<string[]>()
+    .notNull()
+    .default([]),
+  competitorFocusExample: text('competitor_focus_example')
+    .notNull()
+    .default(''),
   archived: boolean('archived').notNull().default(false),
   createdAt: timestamp('created_at', { withTimezone: true })
     .notNull()

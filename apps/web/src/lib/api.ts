@@ -2,6 +2,7 @@ export class ApiError extends Error {
   constructor(
     public readonly status: number,
     message: string,
+    public readonly fieldErrors?: Record<string, string>,
   ) {
     super(message);
   }
@@ -22,6 +23,14 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
       '/tasks',
       '/tasks/assignees',
       '/intelligence/assignees',
+      '/studio/summary',
+      '/studio/videos',
+      '/studio/ideas',
+      '/studio/templates',
+      '/studio/rules/current',
+      '/studio/rules/versions',
+      '/studio/events',
+      '/studio/jobs',
     ].includes(url.pathname.slice(4))
   ) {
     const product = new URLSearchParams(window.location.search).get('product');
@@ -35,6 +44,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
   });
   const data = (await response.json().catch(() => ({}))) as {
     message?: string | string[];
+    fieldErrors?: Record<string, string>;
   };
   if (!response.ok)
     throw new ApiError(
@@ -42,6 +52,7 @@ export async function api<T>(path: string, init?: RequestInit): Promise<T> {
       Array.isArray(data.message)
         ? data.message.join('；')
         : (data.message ?? '请求失败，请稍后重试'),
+      data.fieldErrors,
     );
   return data as T;
 }

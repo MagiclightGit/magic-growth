@@ -4,10 +4,7 @@ import { ChoiceSelect } from '@/components/choice-select';
 import { intelligenceAssigneesQuery } from './owner-assignment';
 import { ScoreSummary } from '@/components/opportunity-score';
 import { Link, useNavigate, useSearchParams } from 'react-router';
-import {
-  informationDateLabel,
-  InformationTimes,
-} from '@/components/information-times';
+import { informationDateLabel } from '@/components/information-times';
 import { EvidenceAndTasks } from './evidence-and-tasks';
 import { IntelligenceSourceHealth } from './source-health';
 import { useDeferredValue, useState } from 'react';
@@ -18,11 +15,13 @@ import {
   canWrite,
   categoryLabels,
   claimTypeLabels,
+  formatZodError,
   verticalLabels,
   type Candidate,
   type IntelligenceItem,
   type IntelligenceListItem,
   intelligenceListFilters,
+  manualCandidateInput,
   marketLabels,
   taskStatusLabels,
 } from '@guangmo/contracts';
@@ -88,8 +87,9 @@ const verticalOptions = Object.entries(verticalLabels).map(
 );
 
 export default function IntelligencePage() {
-  const [open, setOpen] = useState(false);
   const [params, setParams] = useSearchParams();
+  const [open, setOpen] = useState(() => params.get('compose') === '1');
+  const [leadErrors, setLeadErrors] = useState<Record<string, string>>({});
   const parsed = intelligenceListFilters.safeParse(
     Object.fromEntries(
       [...params].filter(([key, value]) => key !== 'item' && !!value),
@@ -172,11 +172,19 @@ export default function IntelligencePage() {
   function submit(e: React.FormEvent<HTMLFormElement>) {
     e.preventDefault();
     const form = Object.fromEntries(new FormData(e.currentTarget));
-    create.mutate({
+    const parsedLead = manualCandidateInput.safeParse({
       ...form,
       publishedAt: form.publishedAt || null,
       vertical: form.vertical || undefined,
     });
+    if (!parsedLead.success) {
+      const formatted = formatZodError(parsedLead.error);
+      setLeadErrors(formatted.fieldErrors);
+      toast.error(formatted.message);
+      return;
+    }
+    setLeadErrors({});
+    create.mutate(parsedLead.data);
   }
   return (
     <>
@@ -198,7 +206,25 @@ export default function IntelligencePage() {
               </Link>
             </Button>
             {writable && (
-              <Dialog open={open} onOpenChange={setOpen}>
+              <Dialog
+                open={open}
+                onOpenChange={(nextOpen) => {
+                  setOpen(nextOpen);
+                  if (!nextOpen) {
+                    setLeadErrors({});
+                    if (params.get('compose')) {
+                      setParams(
+                        (current) => {
+                          const next = new URLSearchParams(current);
+                          next.delete('compose');
+                          return next;
+                        },
+                        { replace: true },
+                      );
+                    }
+                  }
+                }}
+              >
                 <DialogTrigger asChild>
                   <Button>
                     <Plus className="size-4" />
@@ -209,40 +235,66 @@ export default function IntelligencePage() {
                   <DialogHeader>
                     <DialogTitle>补充线索</DialogTitle>
                     <DialogDescription>
-                      保存到候选情报，由团队核实后入库。
+                      保存到候选情报，由团队核实后入库。带 * 为必填项。
                     </DialogDescription>
                   </DialogHeader>
-                  <form onSubmit={submit} className="space-y-4">
+                  <form noValidate onSubmit={submit} className="space-y-4">
                     <div className="space-y-2">
-                      <Label htmlFor="title">标题</Label>
+                      <Label htmlFor="title">
+                        标题 <span className="text-destructive">*</span>
+                      </Label>
                       <Input
                         id="title"
                         name="title"
+                        aria-invalid={Boolean(leadErrors.title) || undefined}
                         minLength={2}
                         maxLength={200}
                         required
                       />
+                      {leadErrors.title && (
+                        <p role="alert" className="text-xs text-destructive">
+                          {leadErrors.title}
+                        </p>
+                      )}
                     </div>
                     <div className="space-y-2">
-                      <Label htmlFor="summary">摘要</Label>
+                      <Label htmlFor="summary">
+                        摘要 <span className="text-destructive">*</span>
+                      </Label>
                       <Textarea
                         id="summary"
                         name="summary"
+                        aria-invalid={Boolean(leadErrors.summary) || undefined}
                         minLength={5}
                         maxLength={12000}
                         rows={4}
                         required
                       />
+                      {leadErrors.summary && (
+                        <p role="alert" className="text-xs text-destructive">
+                          {leadErrors.summary}
+                        </p>
+                      )}
                     </div>
                     <div className="space-y-2">
-                      <Label htmlFor="sourceUrl">来源链接</Label>
+                      <Label htmlFor="sourceUrl">
+                        来源链接 <span className="text-destructive">*</span>
+                      </Label>
                       <Input
                         id="sourceUrl"
                         name="sourceUrl"
                         type="url"
+                        aria-invalid={
+                          Boolean(leadErrors.sourceUrl) || undefined
+                        }
                         placeholder="https://"
                         required
                       />
+                      {leadErrors.sourceUrl && (
+                        <p role="alert" className="text-xs text-destructive">
+                          {leadErrors.sourceUrl}
+                        </p>
+                      )}
                     </div>
                     <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
                       <div className="space-y-2">
@@ -611,48 +663,68 @@ export default function IntelligencePage() {
                   {selected.title}
                 </DialogTitle>
                 <DialogDescription>
-                  <ProductName id={selected.product} /> · {selected.market} ·{' '}
-                  {dateTime(selected.createdAt)}
+                  <ProductName id={selected.product} /> ·{' '}
+                  {marketLabels[selected.market] ?? selected.market}
                 </DialogDescription>
               </DialogHeader>
-              <div className="flex flex-wrap gap-2">
-                <Badge variant="info">
-                  {categoryLabels[selected.category]}
-                </Badge>
-                {selected.metadata?.claimType && (
-                  <Badge variant="neutral">
-                    {claimTypeLabels[selected.metadata.claimType]}
-                  </Badge>
+              {!query.isPending &&
+                query.data &&
+                !query.data.some((row) => row.id === selected.id) && (
+                  <div
+                    role="status"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-status-info-fg/20 bg-status-info-bg/50 px-3 py-2 text-xs text-status-info-fg"
+                  >
+                    <span>
+                      该记录当前不在列表筛选范围内（状态：
+                      {statusLabel[selected.status]}
+                      ），已为你直接打开详情。
+                    </span>
+                    {view !== 'history' && (
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setFilter('view', 'history')}
+                      >
+                        切到全部记录
+                      </Button>
+                    )}
+                  </div>
                 )}
-                <Badge variant={statusVariant[selected.status]}>
-                  {statusLabel[selected.status]}
-                </Badge>
-              </div>
-              <p className="whitespace-pre-wrap text-sm leading-7">
-                {selected.summary}
-              </p>
-              <InformationTimes
-                primaryUrl={selected.sourceUrl}
-                value={selected.metadata ?? { publishedAt: null }}
-                collectedAt={selected.createdAt}
-              />
-              {selected.metadata?.suggestedAction && (
-                <div className="rounded-lg border p-3 text-sm">
-                  <p className="font-medium">建议行动</p>
-                  <p className="mt-1 whitespace-pre-wrap">
-                    {selected.metadata.suggestedAction}
-                  </p>
+              <section className="space-y-3" aria-label="结论与行动">
+                <div className="flex flex-wrap gap-2">
+                  <Badge variant="info">
+                    {categoryLabels[selected.category]}
+                  </Badge>
+                  {selected.metadata?.claimType && (
+                    <Badge variant="neutral">
+                      {claimTypeLabels[selected.metadata.claimType]}
+                    </Badge>
+                  )}
+                  <Badge variant={statusVariant[selected.status]}>
+                    {statusLabel[selected.status]}
+                  </Badge>
                 </div>
-              )}
-              <a
-                className="flex w-fit items-center gap-2 break-all text-sm underline underline-offset-4"
-                href={selected.sourceUrl}
-                target="_blank"
-                rel="noreferrer"
-              >
-                <ExternalLink className="size-4 shrink-0" />
-                查看原始来源
-              </a>
+                <p className="whitespace-pre-wrap text-sm leading-7">
+                  {selected.summary}
+                </p>
+                {selected.metadata?.suggestedAction && (
+                  <div className="rounded-lg border border-primary/20 bg-primary-soft/35 p-3 text-sm">
+                    <p className="font-medium text-foreground">建议行动</p>
+                    <p className="mt-1 whitespace-pre-wrap text-[13px] leading-6 text-foreground/90">
+                      {selected.metadata.suggestedAction}
+                    </p>
+                  </div>
+                )}
+                <a
+                  className="flex w-fit items-center gap-2 break-all text-sm text-primary underline underline-offset-4"
+                  href={selected.sourceUrl}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  <ExternalLink className="size-4 shrink-0" />
+                  查看原始来源
+                </a>
+              </section>
               <EvidenceAndTasks id={selected.id} writable={writable} />
               {writable && (
                 <div className="mt-3 flex flex-wrap justify-end gap-2 border-t pt-4">
@@ -729,9 +801,9 @@ function IntelligenceRow({
         <p className="mt-1 line-clamp-2 text-xs leading-5 text-muted-foreground">
           {item.summary}
         </p>
-        <p className="mt-1 text-xs text-muted-foreground">
+        <p className="mt-1 text-xs text-muted-foreground tabular-nums">
           {dateField === 'collected'
-            ? `收集于 ${dateTime(item.createdAt)}`
+            ? `首次收集 ${dateTime(item.firstCollectedAt ?? item.createdAt)}`
             : `发布时间 ${item.metadata?.publishedAt ? informationDateLabel(item.metadata.publishedAt) : '未知'}`}
         </p>
         {tasks.length > 0 && (

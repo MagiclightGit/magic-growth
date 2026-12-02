@@ -8,7 +8,7 @@ import { ProductName } from '@/features/products/product-context';
 import { CandidateWorkflow } from './candidate-workflow';
 import { useEffect, useState } from 'react';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import type { ResearchDetail } from '@guangmo/contracts';
+import { summarizeResearchRun, type ResearchDetail } from '@guangmo/contracts';
 import { ResearchReport } from '@/components/research-report';
 import { api, dateTime } from '@/lib/api';
 import { Badge } from '@/components/ui/badge';
@@ -21,12 +21,14 @@ function eventLabel(message: string) {
   if (message === '完成研究分析步骤') return '分析完成';
   return message;
 }
-const labels = {
-  queued: '排队中',
-  running: '研究中',
-  succeeded: '已完成',
-  failed: '未完成',
-};
+
+const extractionStatusLabels = {
+  queued: '整理排队中',
+  running: '整理中',
+  succeeded: '整理完成',
+  failed: '整理失败',
+} as const;
+
 export function RunDetails({ id }: { id: string }) {
   const client = useQueryClient();
   const [chatOpen, setChatOpen] = useState(false);
@@ -49,11 +51,14 @@ export function RunDetails({ id }: { id: string }) {
   const q = useQuery({
     queryKey: ['research', id],
     queryFn: () => api<ResearchDetail>(`/research/${id}`),
-    refetchInterval: (query) =>
-      !connected &&
-      ['queued', 'running'].includes(query.state.data?.status ?? '')
-        ? 3000
-        : false,
+    refetchInterval: (query) => {
+      const data = query.state.data;
+      if (!connected && ['queued', 'running'].includes(data?.status ?? ''))
+        return 3000;
+      if (['queued', 'running'].includes(data?.extractionStatus ?? ''))
+        return 3000;
+      return false;
+    },
   });
   const [now, setNow] = useState(() => Date.now());
   const status = q.data?.status;
@@ -107,9 +112,27 @@ export function RunDetails({ id }: { id: string }) {
       event.data?.kind === 'source' &&
       /^https?:\/\//i.test(event.data.url ?? ''),
   );
+  const unavailableSources = run.events.filter(
+    (event) =>
+      event.data?.kind === 'source_unavailable' &&
+      /^https?:\/\//i.test(event.data.url ?? ''),
+  );
   const heading = run.goal.split(/[｜|\n]/)[0]!.trim();
   const title = heading.length > 90 ? `${heading.slice(0, 90)}…` : heading;
-  const events = run.events.filter((event) => event.data?.kind !== 'source');
+  const events = run.events.filter(
+    (event) =>
+      event.data?.kind !== 'source' &&
+      event.data?.kind !== 'source_unavailable',
+  );
+  const summary = summarizeResearchRun(run);
+  const manualComposeHref = run.product
+    ? `/intelligence?${new URLSearchParams({ product: run.product, compose: '1' })}`
+    : '/intelligence?compose=1';
+  const validSourceCount = run.validSourceCount ?? sources.length;
+  const unavailableCount =
+    run.unavailableSourceCount ?? unavailableSources.length;
+  const candidateCount = run.candidateCount ?? 0;
+
   return (
     <div className="flex min-h-0 flex-1 flex-col gap-3">
       <div className="flex shrink-0 items-center justify-between gap-3">
@@ -117,7 +140,7 @@ export function RunDetails({ id }: { id: string }) {
           <h1 className="line-clamp-2 text-lg font-semibold tracking-tight sm:text-xl">
             {title}
           </h1>
-          <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+          <p className="mt-1 flex flex-wrap items-center gap-2 text-xs text-muted-foreground tabular-nums">
             {run.product && <ProductName id={run.product} />}
             <span>{dateTime(run.createdAt)}</span>
           </p>
@@ -135,10 +158,45 @@ export function RunDetails({ id }: { id: string }) {
         )}
       </div>
       <div
-        className="flex shrink-0 flex-wrap items-center gap-3 text-xs"
+        className="flex shrink-0 flex-wrap items-center gap-2 text-xs"
         role="status"
       >
-        <Badge variant="outline">{labels[run.status]}</Badge>
+        <Badge variant={summary.variant}>{summary.label}</Badge>
+        {!active && run.status === 'succeeded' && (
+          <>
+            <Badge variant={validSourceCount > 0 ? 'info' : 'warning'}>
+              有效来源 {validSourceCount}
+            </Badge>
+            {unavailableCount > 0 && (
+              <Badge variant="warning">未取得正文 {unavailableCount}</Badge>
+            )}
+            {run.extractionStatus && (
+              <button
+                type="button"
+                className="cursor-pointer"
+                onClick={() => changeView('workflow')}
+              >
+                <Badge
+                  variant={
+                    run.extractionStatus === 'failed'
+                      ? 'danger'
+                      : run.extractionStatus === 'succeeded'
+                        ? run.extractionOutcome === 'empty_no_body'
+                          ? 'warning'
+                          : 'success'
+                        : 'info'
+                  }
+                >
+                  {run.extractionStatus === 'succeeded'
+                    ? run.extractionOutcome === 'empty_no_body'
+                      ? '整理：未取得正文'
+                      : `候选 ${candidateCount} 条`
+                    : extractionStatusLabels[run.extractionStatus]}
+                </Badge>
+              </button>
+            )}
+          </>
+        )}
         {active ? (
           <>
             <span className="inline-flex items-center gap-2 text-muted-foreground">
@@ -152,13 +210,42 @@ export function RunDetails({ id }: { id: string }) {
             </span>
           </>
         ) : (
-          <span className="text-muted-foreground">
+          <span className="text-muted-foreground tabular-nums">
             {run.completedAt
-              ? `完成 ${dateTime(run.completedAt)}`
+              ? `执行结束 ${dateTime(run.completedAt)}`
               : '本次研究尚未完成'}
           </span>
         )}
       </div>
+      {!active && summary.needsAttention && (
+        <div
+          role="alert"
+          className={cn(
+            'flex flex-wrap items-center justify-between gap-2 rounded-lg border px-3.5 py-2.5 text-xs',
+            summary.variant === 'danger'
+              ? 'border-status-danger-fg/25 bg-status-danger-bg/60 text-status-danger-fg'
+              : 'border-status-warning-fg/25 bg-status-warning-bg/60 text-status-warning-fg',
+          )}
+        >
+          <span>{summary.detail}</span>
+          <div className="flex flex-wrap gap-2">
+            {run.extractionStatus === 'failed' && view !== 'workflow' && (
+              <Button
+                size="sm"
+                variant="outline"
+                onClick={() => changeView('workflow')}
+              >
+                查看整理失败原因
+              </Button>
+            )}
+            {(unavailableCount > 0 || run.evidenceStatus === 'unverified') && (
+              <Button size="sm" variant="outline" asChild>
+                <Link to={manualComposeHref}>手工补充线索</Link>
+              </Button>
+            )}
+          </div>
+        </div>
+      )}
       <div
         className={cn(
           'grid min-h-0 flex-1 gap-4 overflow-hidden',
@@ -179,9 +266,19 @@ export function RunDetails({ id }: { id: string }) {
             {(
               [
                 ['report', '研究报告'],
-                ['sources', `参考来源 · ${sources.length}`],
+                [
+                  'sources',
+                  unavailableSources.length
+                    ? `参考来源 · ${sources.length}（${unavailableSources.length} 未读出）`
+                    : `参考来源 · ${sources.length}`,
+                ],
                 ['activity', '执行过程'],
-                ['workflow', '整理情报'],
+                [
+                  'workflow',
+                  run.extractionStatus === 'failed'
+                    ? '整理情报 · 失败'
+                    : '整理情报',
+                ],
               ] as const
             ).map(([value, label]) => (
               <Button
@@ -258,39 +355,86 @@ export function RunDetails({ id }: { id: string }) {
                 </div>
               ))}
             {view === 'sources' && (
-              <section
-                aria-label="参考来源"
-                className="rounded-xl border bg-card p-5"
-              >
-                <h2 className="mb-4 font-semibold">
-                  参考来源 · {sources.length}
-                </h2>
-                {sources.length ? (
-                  <ol className="space-y-3">
-                    {sources.map((source) => (
-                      <li key={source.id}>
-                        <a
-                          href={source.data?.url}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                          className="block w-fit max-w-full break-words text-sm underline underline-offset-4"
-                        >
-                          {source.data?.title || source.message}
-                        </a>
-                        <p className="mt-1 break-all text-xs text-muted-foreground">
-                          {source.data?.url}
-                        </p>
-                      </li>
-                    ))}
-                  </ol>
-                ) : (
-                  <p className="text-sm text-muted-foreground">
-                    {active
-                      ? '来源会随研究过程更新。'
-                      : '本次没有保存可核查的来源。'}
-                  </p>
+              <div className="space-y-4">
+                <section
+                  aria-label="有效参考来源"
+                  className="rounded-xl border bg-card p-5"
+                >
+                  <h2 className="mb-4 font-semibold">
+                    有效参考来源 · {sources.length}
+                  </h2>
+                  {sources.length ? (
+                    <ol className="space-y-3">
+                      {sources.map((source) => (
+                        <li key={source.id}>
+                          <div className="flex flex-wrap items-center gap-2">
+                            <a
+                              href={source.data?.url}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="block w-fit max-w-full break-words text-sm underline underline-offset-4"
+                            >
+                              {source.data?.title || source.message}
+                            </a>
+                            {source.data?.method && (
+                              <Badge variant="neutral">
+                                {source.data.method === 'rendered'
+                                  ? '动态渲染读取'
+                                  : source.data.method === 'static'
+                                    ? '网页正文读取'
+                                    : '搜索引用'}
+                              </Badge>
+                            )}
+                          </div>
+                          <p className="mt-1 break-all text-xs text-muted-foreground">
+                            {source.data?.url}
+                          </p>
+                        </li>
+                      ))}
+                    </ol>
+                  ) : (
+                    <p className="text-sm text-muted-foreground">
+                      {active
+                        ? '来源会随研究过程更新。'
+                        : '本次没有保存可核查的有效正文来源。'}
+                    </p>
+                  )}
+                </section>
+                {unavailableSources.length > 0 && (
+                  <section
+                    aria-label="未取得正文的来源"
+                    className="rounded-xl border border-status-warning-fg/25 bg-status-warning-bg/35 p-5"
+                  >
+                    <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+                      <h2 className="font-semibold text-status-warning-fg">
+                        未取得正文（不计入有效来源）·{' '}
+                        {unavailableSources.length}
+                      </h2>
+                      <Button size="sm" variant="outline" asChild>
+                        <Link to={manualComposeHref}>手工补充线索</Link>
+                      </Button>
+                    </div>
+                    <ol className="space-y-3">
+                      {unavailableSources.map((source) => (
+                        <li key={source.id} className="text-xs">
+                          <a
+                            href={source.data?.url}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="break-all font-medium text-foreground underline underline-offset-4"
+                          >
+                            {source.data?.url}
+                          </a>
+                          <p className="mt-1 text-muted-foreground">
+                            {source.data?.reason ||
+                              '页面未返回可核验正文，可能需要匿名浏览器核对或手工补录。'}
+                          </p>
+                        </li>
+                      ))}
+                    </ol>
+                  </section>
                 )}
-              </section>
+              </div>
             )}
             {view === 'activity' && (
               <section className="rounded-xl border bg-card p-5">
@@ -305,7 +449,7 @@ export function RunDetails({ id }: { id: string }) {
                         <span className="min-w-0 break-words">
                           {eventLabel(event.message)}
                         </span>
-                        <time className="shrink-0 text-xs text-muted-foreground">
+                        <time className="shrink-0 text-xs text-muted-foreground tabular-nums">
                           {dateTime(event.createdAt)}
                         </time>
                       </li>
@@ -327,7 +471,11 @@ export function RunDetails({ id }: { id: string }) {
                 {run.product === null && (
                   <LegacyProduct id={run.id} kind="research" />
                 )}
-                <CandidateWorkflow runId={id} researchStatus={run.status} />
+                <CandidateWorkflow
+                  runId={id}
+                  product={run.product}
+                  researchStatus={run.status}
+                />
                 {run.status !== 'succeeded' && (
                   <p className="text-sm text-muted-foreground">
                     报告完成后可整理候选情报。
@@ -335,10 +483,12 @@ export function RunDetails({ id }: { id: string }) {
                 )}
                 {run.status === 'succeeded' &&
                   run.product &&
-                  /短剧|short.?drama|reelshort|dramabox/i.test(run.goal) && (
+                  /短剧|视频|创意|广告|教程|short.?drama|reelshort|dramabox/i.test(
+                    run.goal,
+                  ) && (
                     <Button asChild variant="outline">
                       <Link to={`/dramas?product=${run.product}&fromRun=${id}`}>
-                        整理为短剧参考
+                        整理为内容参考
                       </Link>
                     </Button>
                   )}

@@ -1,5 +1,10 @@
 import { lazy, Suspense } from 'react';
-import { createBrowserRouter, RouterProvider } from 'react-router';
+import {
+  createBrowserRouter,
+  Navigate,
+  RouterProvider,
+  useLocation,
+} from 'react-router';
 import WorkspaceShell from '@/components/workspace-shell';
 import { Loading } from '@/components/page-state';
 const Login = lazy(() => import('@/features/auth/login-page'));
@@ -18,8 +23,20 @@ const Products = lazy(() => import('@/features/products/products-page'));
 const Competitors = lazy(
   () => import('@/features/competitors/competitor-research-page'),
 );
-const Dramas = lazy(() => import('@/features/dramas/dramas-page'));
+const StudioVideos = lazy(() => import('@/features/studio/videos-page'));
+const StudioIdeas = lazy(() => import('@/features/studio/ideas-page'));
+const StudioTemplates = lazy(() => import('@/features/studio/templates-page'));
+const StudioRules = lazy(() => import('@/features/studio/rules-page'));
+const Feedback = lazy(() => import('@/features/feedback/feedback-page'));
 const Settings = lazy(() => import('@/features/settings/settings-page'));
+
+function DramasRedirect() {
+  const location = useLocation();
+  const next = new URLSearchParams(location.search);
+  next.set('tab', 'references');
+  return <Navigate to={`/studio/ideas?${next.toString()}`} replace />;
+}
+
 const router = createBrowserRouter([
   { path: '/login', element: <Login /> },
   {
@@ -32,11 +49,16 @@ const router = createBrowserRouter([
       { path: 'schedules', element: <Schedules /> },
       { path: 'candidates', element: <Candidates /> },
       { path: 'competitors', element: <Competitors /> },
-      { path: 'dramas', element: <Dramas /> },
+      { path: 'studio/videos', element: <StudioVideos /> },
+      { path: 'studio/ideas', element: <StudioIdeas /> },
+      { path: 'studio/templates', element: <StudioTemplates /> },
+      { path: 'studio/rules', element: <StudioRules /> },
+      { path: 'dramas', element: <DramasRedirect /> },
       { path: 'tasks', element: <Tasks /> },
       { path: 'outreach', element: <Outreach /> },
       { path: 'products', element: <Products /> },
       { path: 'members', element: <Members /> },
+      { path: 'feedback', element: <Feedback /> },
       { path: 'settings', element: <Settings /> },
       {
         path: '*',

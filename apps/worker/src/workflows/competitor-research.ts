@@ -1,6 +1,7 @@
 import { and, eq, ne } from 'drizzle-orm';
 import {
   auth,
+  catalog,
   competitorResearch as c,
   canAccessProduct,
   type Database,
@@ -10,7 +11,11 @@ import {
   competitorResearchGoal,
   research,
 } from '@guangmo/agent';
-import { canonicalizeUrl, type ResearchEventData } from '@guangmo/contracts';
+import {
+  buildProductResearchContext,
+  canonicalizeUrl,
+  type ResearchEventData,
+} from '@guangmo/contracts';
 import type { ModelConfig } from './research.js';
 export async function executeCompetitorResearch(
   db: Database,
@@ -87,8 +92,16 @@ export async function executeCompetitorResearch(
   let report = run.report;
   if (run.stage === 'research') {
     await event('开始六维竞品研究');
+    const [product] = await db
+      .select()
+      .from(catalog.products)
+      .where(eq(catalog.products.id, profile!.product));
     const result = await research({
-      goal: competitorResearchGoal(run.config, previousFindings),
+      goal: competitorResearchGoal(
+        run.config,
+        previousFindings,
+        buildProductResearchContext(product),
+      ),
       readPublicPages: true,
       apiKey: model.apiKey,
       baseURL: model.baseURL,

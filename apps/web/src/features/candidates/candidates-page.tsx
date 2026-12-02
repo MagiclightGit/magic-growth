@@ -263,6 +263,12 @@ export default function CandidatesPage() {
                   primaryUrl={candidate.sources[0]!.url}
                   value={candidate}
                   collectedAt={candidate.createdAt}
+                  approvedAt={
+                    candidate.status === 'approved'
+                      ? candidate.reviewedAt
+                      : null
+                  }
+                  updatedAt={candidate.updatedAt}
                 />
               </div>
               {candidate.reviewReason && (

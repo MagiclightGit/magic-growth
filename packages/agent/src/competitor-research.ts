@@ -23,9 +23,10 @@ const wire = competitorFindingsOutput.extend({
 export function competitorResearchGoal(
   profile: CompetitorProfileInput,
   previous: CompetitorFinding[] | null,
+  productContext?: string,
 ) {
   return `对指定竞品进行六维监控。当前日期 ${new Date().toISOString()}。
-竞品：${profile.name}；官网：${profile.website}；市场：${profile.market}。
+${productContext ? `我方产品上下文：${productContext}\n` : ''}竞品：${profile.name}；官网：${profile.website}；市场：${profile.market}。
 重点：${profile.focus || '产品、定价、落地页、内容、广告创意、用户评价'}。
 额外来源入口：${JSON.stringify(profile.sources)}。
 必须分别调查：1 产品功能与发布记录；2 公开定价、套餐、币种与计费周期；3 落地页定位、文案、CTA；4 官方内容、社媒与内容主题；5 公开广告创意，优先广告透明度中心/广告库和官方广告，不把官网作品直接当成已投放广告；6 真实用户评价，标出平台、发布时间、正负反馈与样本局限，不把营销案例当独立用户评价。

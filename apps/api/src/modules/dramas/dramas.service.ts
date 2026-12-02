@@ -13,7 +13,8 @@ import {
 } from '@guangmo/database';
 import {
   canonicalizeUrl,
-  candidateInput,
+  candidateBaseInput,
+  creativeTypeLabels,
   dramaTrend,
   type dramaInput,
   type observationInput,
@@ -33,7 +34,7 @@ export class DramasService {
       .select()
       .from(m.dramas)
       .where(eq(m.dramas.id, id));
-    if (!row) throw new NotFoundException('短剧不存在');
+    if (!row) throw new NotFoundException('内容参考不存在');
     await this.access.require(row.product, write);
     return row;
   }
@@ -107,7 +108,7 @@ export class DramasService {
       })
       .onConflictDoNothing()
       .returning();
-    if (!row) throw new ConflictException('此产品已有同名且同来源的短剧参考');
+    if (!row) throw new ConflictException('此产品已有同名且同来源的内容参考');
     await this.database.db
       .insert(growth.auditLog)
       .values({ actorId, objectId: row.id, action: 'drama.created' });
@@ -142,7 +143,7 @@ export class DramasService {
           'code' in error.cause &&
           error.cause.code === '23505'
         )
-          throw new ConflictException('此产品已有同名且同来源的短剧参考');
+          throw new ConflictException('此产品已有同名且同来源的内容参考');
         throw error;
       });
     if (!row) throw new ConflictException('记录已更新，请刷新后重试');
@@ -266,7 +267,7 @@ export class DramasService {
       const evidence = fact
         ? `${trend.detail}\n单点观测 ${fact.data.metric} ${fact.data.value} ${fact.data.unit}\n${fact.data.provider || '人工观测'} · ${fact.data.scope} · ${fact.data.observedAt}`
         : '';
-      const payload = candidateInput.omit({ sources: true }).parse({
+      const payload = candidateBaseInput.omit({ sources: true }).parse({
         title: row.title,
         summary: evidence || '等待补充可核验的社媒指标或发布方原文。',
         product: row.product,
@@ -341,7 +342,7 @@ export class DramasService {
         .from(m.dramas)
         .where(eq(m.dramas.id, id))
         .for('update');
-      if (!row) throw new NotFoundException('短剧不存在');
+      if (!row) throw new NotFoundException('内容参考不存在');
       if (
         !row.data.narrative?.trim() ||
         !row.data.hook?.trim() ||
@@ -380,7 +381,10 @@ export class DramasService {
               claimType: 'analysis',
               publishedAt: row.data.publishedAt ?? null,
               language: null,
-              tags: ['短剧', '叙事结构参考'],
+              tags: [
+                creativeTypeLabels[row.data.creativeType ?? 'drama'],
+                '叙事结构参考',
+              ],
               suggestedAction: input.brief,
             },
           })

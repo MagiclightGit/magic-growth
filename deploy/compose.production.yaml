@@ -8,6 +8,12 @@ x-app-env: &app-env
   NODE_ENV: production
   DATABASE_URL: postgresql://guangmo:${POSTGRES_PASSWORD:?required}@postgres:5432/guangmo
   REDIS_URL: redis://redis:6379
+x-video-env: &video-env
+  VIDEO_PROVIDER_BASE_URL: ${VIDEO_PROVIDER_BASE_URL:-}
+  VIDEO_PROVIDER_API_KEY: ${VIDEO_PROVIDER_API_KEY:-}
+  VIDEO_PROVIDER_WEBHOOK_SECRET: ${VIDEO_PROVIDER_WEBHOOK_SECRET:-}
+  MEDIA_STORAGE_BASE_URL: ${MEDIA_STORAGE_BASE_URL:-}
+  MEDIA_STORAGE_API_KEY: ${MEDIA_STORAGE_API_KEY:-}
 services:
   postgres:
     image: postgres:17-alpine
@@ -53,7 +59,7 @@ services:
     restart: unless-stopped
     init: true
     environment:
-      <<: *app-env
+      <<: [*app-env, *video-env]
       API_HOST: 0.0.0.0
       API_PORT: '3001'
       BETTER_AUTH_SECRET: ${BETTER_AUTH_SECRET:?required}
@@ -91,7 +97,7 @@ services:
     restart: unless-stopped
     init: true
     environment:
-      <<: *app-env
+      <<: [*app-env, *video-env]
       HUNTER_API_KEY: ${HUNTER_API_KEY:-}
       YOUTUBE_DATA_API_KEY: ${YOUTUBE_DATA_API_KEY:-}
       GMAIL_PILOT_ADDRESS: ${GMAIL_PILOT_ADDRESS:-}

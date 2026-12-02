@@ -1,11 +1,19 @@
 import { LegacyProduct } from '@/features/products/legacy-product';
-import { ProductName } from '@/features/products/product-context';
-import { ProductField } from '@/features/products/product-context';
+import {
+  ProductField,
+  ProductName,
+  useProducts,
+} from '@/features/products/product-context';
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus, Clock3 } from 'lucide-react';
 import { toast } from 'sonner';
-import { canWrite } from '@guangmo/contracts';
+import {
+  canWrite,
+  formatZodError,
+  productResearchPlaceholder,
+  scheduleInput,
+} from '@guangmo/contracts';
 import { memberQuery, scheduleQuery, integrationQuery } from '@/lib/queries';
 import { api, post } from '@/lib/api';
 import { Button } from '@/components/ui/button';
@@ -29,15 +37,20 @@ import {
   PageHeading,
 } from '@/components/page-state';
 export default function SchedulesPage() {
+  const { product, products } = useProducts();
   const [open, setOpen] = useState(false);
+  const [scheduleProduct, setScheduleProduct] = useState(product);
+  const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
   const q = useQuery(scheduleQuery);
   const member = useQuery(memberQuery);
   const integrations = useQuery(integrationQuery);
   const client = useQueryClient();
+  const selectedProduct = products.find((p) => p.id === scheduleProduct);
   const create = useMutation({
     mutationFn: (body: unknown) => post('/schedules', body),
     onSuccess: () => {
       setOpen(false);
+      setFieldErrors({});
       void client.invalidateQueries({ queryKey: ['schedules'] });
       toast.success('定时研究已保存');
     },
@@ -59,13 +72,21 @@ export default function SchedulesPage() {
     e.preventDefault();
     const f = new FormData(e.currentTarget);
     const [hour, minute] = String(f.get('time')).split(':').map(Number);
-    create.mutate({
+    const parsed = scheduleInput.safeParse({
       goal: f.get('goal'),
       product: f.get('product'),
       hour,
       minute,
       timezone: f.get('timezone'),
     });
+    if (!parsed.success) {
+      const formatted = formatZodError(parsed.error);
+      setFieldErrors(formatted.fieldErrors);
+      toast.error(formatted.message);
+      return;
+    }
+    setFieldErrors({});
+    create.mutate(parsed.data);
   }
   return (
     <>
@@ -74,7 +95,14 @@ export default function SchedulesPage() {
         description="每天自动研究你关注的话题。"
         action={
           canWrite(member.data?.role ?? 'viewer') && (
-            <Dialog open={open} onOpenChange={setOpen}>
+            <Dialog
+              open={open}
+              onOpenChange={(nextOpen) => {
+                setOpen(nextOpen);
+                if (nextOpen) setScheduleProduct(product);
+                else setFieldErrors({});
+              }}
+            >
               <DialogTrigger asChild>
                 <Button disabled={!integrations.data?.agentConfigured}>
                   <Plus className="size-4" />
@@ -86,21 +114,40 @@ export default function SchedulesPage() {
                   <DialogTitle>每日研究计划</DialogTitle>
                   <DialogDescription>选择每天的研究时间。</DialogDescription>
                 </DialogHeader>
-                <form onSubmit={submit} className="space-y-4">
-                  <ProductField />
+                <form noValidate onSubmit={submit} className="space-y-4">
+                  <ProductField
+                    defaultValue={scheduleProduct}
+                    onChange={setScheduleProduct}
+                  />
+                  {fieldErrors.product && (
+                    <p role="alert" className="text-xs text-destructive">
+                      {fieldErrors.product}
+                    </p>
+                  )}
                   <div className="space-y-2">
-                    <Label htmlFor="schedule-goal">研究目标</Label>
+                    <Label htmlFor="schedule-goal">
+                      研究目标 <span className="text-destructive">*</span>
+                    </Label>
                     <Textarea
                       id="schedule-goal"
                       name="goal"
+                      placeholder={productResearchPlaceholder(selectedProduct)}
+                      aria-invalid={Boolean(fieldErrors.goal) || undefined}
                       minLength={10}
                       maxLength={2000}
                       required
                     />
+                    {fieldErrors.goal && (
+                      <p role="alert" className="text-xs text-destructive">
+                        {fieldErrors.goal}
+                      </p>
+                    )}
                   </div>
                   <div className="grid grid-cols-2 gap-4">
                     <div className="space-y-2">
-                      <Label htmlFor="time">每日执行时间</Label>
+                      <Label htmlFor="time">
+                        每日执行时间 <span className="text-destructive">*</span>
+                      </Label>
                       <Input
                         id="time"
                         name="time"
@@ -110,13 +157,23 @@ export default function SchedulesPage() {
                       />
                     </div>
                     <div className="space-y-2">
-                      <Label htmlFor="timezone">时区</Label>
+                      <Label htmlFor="timezone">
+                        时区 <span className="text-destructive">*</span>
+                      </Label>
                       <Input
                         id="timezone"
                         name="timezone"
                         defaultValue="Asia/Shanghai"
+                        aria-invalid={
+                          Boolean(fieldErrors.timezone) || undefined
+                        }
                         required
                       />
+                      {fieldErrors.timezone && (
+                        <p role="alert" className="text-xs text-destructive">
+                          {fieldErrors.timezone}
+                        </p>
+                      )}
                     </div>
                   </div>
                   <Button disabled={create.isPending}>保存计划</Button>

@@ -10,6 +10,7 @@ import {
   desc,
   eq,
   ilike,
+  ne,
   or,
   sql,
   gte,
@@ -24,6 +25,7 @@ import {
   type IntelligenceInput,
 } from '@guangmo/contracts';
 import { DatabaseService } from '../../platform/database.module.js';
+import { enrichResearchRuns } from '../research/run-enrichment.js';
 @Injectable()
 export class IntelligenceService {
   constructor(
@@ -58,7 +60,7 @@ export class IntelligenceService {
       else ${publication}::timestamptz end`;
     const date = byPublication
       ? publicationTimestamp
-      : growth.intelligence.createdAt;
+      : growth.intelligence.firstCollectedAt;
     const reading = view && view !== 'history';
     const viewCategory =
       view === 'competitor'
@@ -101,7 +103,7 @@ export class IntelligenceService {
               ? sql`case when length(${publication}) = 10
                   then ${publication}::date >= (${cutoff.toISOString()}::timestamptz at time zone 'Asia/Shanghai')::date
                   else ${date} >= ${cutoff.toISOString()}::timestamptz end`
-              : gte(growth.intelligence.createdAt, cutoff)
+              : gte(growth.intelligence.firstCollectedAt, cutoff)
             : undefined,
           cutoff
             ? sql`${date} <= ${now.toISOString()}::timestamptz`
@@ -115,7 +117,7 @@ export class IntelligenceService {
       )
       .orderBy(
         ...(byPublication ? [sql`${date} desc nulls last`] : []),
-        desc(growth.intelligence.createdAt),
+        desc(growth.intelligence.firstCollectedAt),
         desc(growth.intelligence.id),
       )
       .limit(100);
@@ -275,9 +277,22 @@ export class IntelligenceService {
   async updateStatus(id: string, status: string, actorId: string) {
     await this.access.requireTarget('intelligence', id, true);
     return this.database.db.transaction(async (tx) => {
+      const now = new Date();
+      const [existing] = await tx
+        .select({ approvedAt: growth.intelligence.approvedAt })
+        .from(growth.intelligence)
+        .where(eq(growth.intelligence.id, id))
+        .for('update');
+      if (!existing) throw new NotFoundException('情报不存在');
       const [item] = await tx
         .update(growth.intelligence)
-        .set({ status, updatedAt: new Date() })
+        .set({
+          status,
+          updatedAt: now,
+          ...(status === 'verified' && !existing.approvedAt
+            ? { approvedAt: now }
+            : {}),
+        })
         .where(eq(growth.intelligence.id, id))
         .returning();
       if (!item) throw new NotFoundException('情报不存在');
@@ -291,7 +306,7 @@ export class IntelligenceService {
     });
   }
   async overview() {
-    const [counts, runs, recentItems, recentRuns] = await Promise.all([
+    const [counts, runs, recentItems, rawRuns] = await Promise.all([
       this.database.db
         .select({
           total: sql<number>`count(*)::int`,
@@ -307,8 +322,16 @@ export class IntelligenceService {
       this.database.db
         .select()
         .from(growth.intelligence)
-        .where(this.access.condition(growth.intelligence.product))
-        .orderBy(desc(growth.intelligence.createdAt))
+        .where(
+          and(
+            this.access.condition(growth.intelligence.product),
+            ne(growth.intelligence.status, 'irrelevant'),
+          ),
+        )
+        .orderBy(
+          desc(growth.intelligence.firstCollectedAt),
+          desc(growth.intelligence.id),
+        )
         .limit(5),
       this.database.db
         .select()
@@ -317,6 +340,7 @@ export class IntelligenceService {
         .orderBy(desc(growth.researchRuns.createdAt))
         .limit(4),
     ]);
+    const recentRuns = await enrichResearchRuns(this.database.db, rawRuns);
     return { ...counts[0], runs: runs[0]?.count ?? 0, recentItems, recentRuns };
   }
 }
