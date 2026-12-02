@@ -444,7 +444,8 @@ try {
     await delay(500);
   }
   assert.equal(failed?.extraction?.status, 'failed');
-  assert.equal(failed.extraction.attempts, 2);
+  assert.equal(failed.extraction.attempts, 1);
+  assert.equal(failed.extraction.errorCategory, 'config_missing');
   assert.equal(failed.candidates.length, 0);
   const original = await json<{ status: string; result: string }>(
     `/research/${failedRun.id}`,
