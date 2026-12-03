@@ -9,7 +9,7 @@ export function OutreachToday({
   navigate,
 }: {
   base: string;
-  navigate: (view: string) => void;
+  navigate: (view: string, contactTab?: 'available' | 'missing') => void;
 }) {
   const today = useQuery({
     queryKey: ['outreach-today', base],
@@ -28,13 +28,19 @@ export function OutreachToday({
       )}
       {today.data && (
         <>
-          <dl className="grid grid-cols-2 gap-3 border-b pb-3 text-sm sm:grid-cols-5">
+          <dl className="grid grid-cols-2 gap-3 border-b pb-3 text-sm sm:grid-cols-3 lg:grid-cols-6">
             {(
               [
-                ['新增创作者', today.data.newCreators],
-                ['已发送', today.data.sent],
-                ['已同步回信', today.data.inbound],
-                ['标记有意向的创作者', today.data.interested],
+                [
+                  '今日新增有邮箱 / 目标',
+                  today.data.dailyEmailGoal > 0
+                    ? `${today.data.newCreatorsWithEmail} / ${today.data.dailyEmailGoal}`
+                    : `${today.data.newCreatorsWithEmail}（未设目标）`,
+                ],
+                ['待首封可发信', today.data.readyToSend],
+                ['待补邮箱', today.data.missingEmail],
+                ['今日已发送', today.data.sent],
+                ['今日回信', today.data.inbound],
                 ['累计已达成合作', today.data.agreements],
               ] as const
             ).map(([label, value]) => (
@@ -45,6 +51,16 @@ export function OutreachToday({
             ))}
           </dl>
           <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => navigate('creators', 'available')}>
+              去发信（待首封 {today.data.readyToSend}）
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => navigate('creators', 'missing')}
+            >
+              待补邮箱 {today.data.missingEmail}
+            </Button>
             <Button
               size="sm"
               variant="outline"
@@ -57,11 +73,15 @@ export function OutreachToday({
               variant="outline"
               onClick={() => navigate('discovery')}
             >
-              今日寻找失败 {today.data.failedRuns}
+              调整每日寻人目标
+              {today.data.failedRuns > 0
+                ? ` · 失败 ${today.data.failedRuns}`
+                : ''}
             </Button>
           </div>
           <p className="text-xs text-muted-foreground">
-            今日数据按北京时间统计。
+            今日数据按北京时间统计（今日共新增创作者 {today.data.newCreators}{' '}
+            位，其中 {today.data.newCreatorsWithEmail} 位有公开邮箱）。
           </p>
         </>
       )}

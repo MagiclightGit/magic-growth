@@ -19,6 +19,7 @@ import type {
   DiscoveryRun,
   CsvRow,
   OutreachMailbox,
+  OutreachProvider,
   OutreachFollowupPlan,
   OutreachStatus,
   ReplyCategory,
@@ -112,6 +113,7 @@ export const creators = pgTable(
     batchId: uuid('batch_id').references(() => batches.id),
     youtubeSource: jsonb('youtube_source').$type<YouTubeSource>(),
     engagement: jsonb('engagement').$type<CreatorEngagement>(),
+    deletedAt: time('deleted_at'),
     contactVerification: jsonb(
       'contact_verification',
     ).$type<ContactVerification>(),
@@ -125,6 +127,15 @@ export const creators = pgTable(
 
 export const mailboxes = pgTable('outreach_mailboxes', {
   address: text('address').primaryKey(),
+  provider: text('provider')
+    .$type<OutreachProvider>()
+    .notNull()
+    .default('resend'),
+  displayName: text('display_name').notNull().default(''),
+  dailyLimit: integer('daily_limit').notNull().default(30),
+  enabled: boolean('enabled').notNull().default(true),
+  credentialsEncrypted: text('credentials_encrypted'),
+  replacedBy: text('replaced_by'),
   status: text('status')
     .$type<OutreachMailbox['status']>()
     .notNull()
@@ -132,6 +143,9 @@ export const mailboxes = pgTable('outreach_mailboxes', {
   paused: boolean('paused').notNull().default(false),
   error: text('error'),
   checkedAt: time('checked_at'),
+  receivedThrough: time('received_through'),
+  createdAt: time('created_at').notNull().defaultNow(),
+  updatedAt: time('updated_at').notNull().defaultNow(),
 });
 
 export const messages = pgTable(
@@ -152,9 +166,15 @@ export const messages = pgTable(
     followupsStoppedAt: time('followups_stopped_at'),
     creatorOutreach: boolean('creator_outreach').notNull().default(false),
     mailbox: text('mailbox').notNull(),
+    provider: text('provider')
+      .$type<OutreachProvider>()
+      .notNull()
+      .default('gmail'),
     recipient: text('recipient').notNull(),
     subject: text('subject').notNull(),
     body: text('body').notNull(),
+    htmlBody: text('html_body'),
+    templateId: text('template_id'),
     status: text('status').$type<OutreachStatus>().notNull().default('queued'),
     error: text('error'),
     sendAt: time('send_at').notNull().defaultNow(),
@@ -162,6 +182,7 @@ export const messages = pgTable(
     checkedAt: time('checked_at'),
     retryApproved: boolean('retry_approved').notNull().default(false),
     gmailId: text('gmail_id'),
+    resendId: text('resend_id'),
     threadId: text('thread_id'),
     messageId: text('message_id'),
     sentAt: time('sent_at'),
@@ -175,6 +196,7 @@ export const messages = pgTable(
       t.followupStep,
     ),
     unique('outreach_gmail_message_unique').on(t.mailbox, t.gmailId),
+    unique('outreach_resend_message_unique').on(t.resendId),
     index('outreach_message_creator_idx').on(
       t.product,
       t.creatorId,
@@ -195,14 +217,14 @@ export const replies = pgTable(
     rootId: uuid('root_id')
       .notNull()
       .references(() => messages.id),
-    gmailId: text('gmail_id').notNull(),
+    externalId: text('gmail_id').notNull(),
     sender: text('sender').notNull(),
     body: text('body').notNull(),
     receivedAt: time('received_at').notNull(),
     category: text('category').$type<ReplyCategory>(),
     ownerId: text('owner_id'),
   },
-  (t) => [unique('outreach_reply_unique').on(t.rootId, t.gmailId)],
+  (t) => [unique('outreach_reply_unique').on(t.rootId, t.externalId)],
 );
 
 export const unsubscribes = pgTable(

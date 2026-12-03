@@ -2,6 +2,7 @@ import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   discoveryRuleInput,
+  type CreatorPoolSummary,
   type DiscoveryProposal,
   type DiscoveryRule,
   type DiscoveryRun,
@@ -31,6 +32,7 @@ const defaults = {
   minute: 0,
   timezone: 'Asia/Shanghai',
   enabled: false,
+  requireEmail: true,
 };
 const statuses = {
   queued: ['待处理', 'warning'],
@@ -60,6 +62,11 @@ export function DiscoveryRules({
       }>(endpoint),
     refetchInterval: 15000,
   });
+  const summary = useQuery({
+    queryKey: ['outreach-creator-summary', base],
+    queryFn: () => api<CreatorPoolSummary>(`${base}/creators/summary`),
+    refetchInterval: 15000,
+  });
   const [editing, setEditing] = useState<DiscoveryRule | 'new' | null>(null);
   const [runKey, setRunKey] = useState(() => crypto.randomUUID());
   const refresh = () => void client.invalidateQueries({ queryKey });
@@ -78,7 +85,17 @@ export function DiscoveryRules({
       aria-label="寻找任务"
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <h2 className="text-sm font-semibold">寻找任务</h2>
+        <div>
+          <h2 className="text-sm font-semibold">寻找任务</h2>
+          {summary.data && (
+            <p className="text-xs text-muted-foreground tabular-nums">
+              今日已找到有邮箱创作者 {summary.data.todayWithEmail} / 每日目标{' '}
+              {summary.data.dailyEmailGoal} 位 · 当前待首封可发信{' '}
+              {summary.data.readyToSend} 位 · 待补邮箱{' '}
+              {summary.data.missingEmail} 位
+            </p>
+          )}
+        </div>
         {writable && (
           <Button size="sm" onClick={() => setEditing('new')}>
             新建规则
@@ -145,6 +162,7 @@ export function DiscoveryRules({
                     {String(rule.hour).padStart(2, '0')}:
                     {String(rule.minute).padStart(2, '0')} · {rule.timezone} ·
                     版本 {rule.revision}
+                    {rule.requireEmail ? ' · 仅入库有邮箱' : ''}
                   </div>
                 </TableCell>
                 <TableCell>
@@ -209,8 +227,11 @@ export function DiscoveryRules({
                       {job.result ? (
                         <div className="space-y-1">
                           <p>
-                            找到 {job.result.found} · 匹配 {job.result.matched}{' '}
-                            · 新增 {job.result.added}
+                            {job.result.pagesSearched
+                              ? `翻页 ${job.result.pagesSearched} 次 · `
+                              : ''}
+                            新频道 {job.result.found} · 达标{' '}
+                            {job.result.matched} · 新增 {job.result.added}
                           </p>
                           {job.result.creatorIds.length > 0 && (
                             <details>
@@ -268,6 +289,9 @@ function RuleForm({
   const [brief, setBrief] = useState(values.brief ?? '');
   const [keyword, setKeyword] = useState(values.keyword);
   const [minimum, setMinimum] = useState(String(values.minSubscribers));
+  const [requireEmail, setRequireEmail] = useState(
+    Boolean(values.requireEmail),
+  );
   const proposal = useMutation({
     mutationFn: (description: string) =>
       post<DiscoveryProposal>(endpoint + '/propose', { brief: description }),
@@ -305,6 +329,7 @@ function RuleForm({
           hour: Number(fields.get('hour')),
           minute: Number(fields.get('minute')),
           enabled: fields.has('enabled'),
+          requireEmail: fields.has('requireEmail'),
         });
         setValidation(
           result.success
@@ -381,12 +406,16 @@ function RuleForm({
           />
         </label>
         <label className="space-y-1 text-xs">
-          <span>每次入库上限</span>
+          <span>
+            {requireEmail
+              ? '每日目标有邮箱人数（最多 50）'
+              : '每次入库上限（最多 50）'}
+          </span>
           <Input
             name="limit"
             type="number"
             min={1}
-            max={25}
+            max={50}
             required
             defaultValue={values.limit}
           />
@@ -426,6 +455,15 @@ function RuleForm({
       <label className="flex items-center gap-2 text-xs">
         <input type="checkbox" name="enabled" defaultChecked={values.enabled} />
         启用每日寻找
+      </label>
+      <label className="flex items-center gap-2 text-xs">
+        <input
+          type="checkbox"
+          name="requireEmail"
+          checked={requireEmail}
+          onChange={(event) => setRequireEmail(event.target.checked)}
+        />
+        仅入库有公开邮箱的创作者（自动翻页扫描频道简介、近期视频简介与主页外链，直至达成每日目标）
       </label>
       {(validation || save.error) && (
         <p role="alert" className="text-xs text-status-danger-fg">

@@ -1,5 +1,10 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
-import { searchYouTube } from '@guangmo/agent/youtube';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
+import type { CreatorEngagement } from '@guangmo/contracts';
+import {
+  collectYouTubeCreatorsUntilTarget,
+  discoverYouTubeContacts,
+  searchYouTubePage,
+} from '@guangmo/agent/youtube';
 import { outreach, type Database } from '@guangmo/database';
 import { hasWriteAccess } from './outreach.js';
 
@@ -51,23 +56,56 @@ export async function reconcileCreatorDiscovery(db: Database) {
           )
             throw new Error('定时规则已暂停或更新');
         }
-        const found = await searchYouTube(
-          process.env.YOUTUBE_DATA_API_KEY,
-          job.snapshot.keyword,
-        );
-        const selected = found
-          .filter(
-            ({ source }) =>
-              job.snapshot.minSubscribers === 0 ||
-              (source.subscribers !== null &&
-                Number(source.subscribers) >= job.snapshot.minSubscribers),
-          )
-          .slice(0, job.snapshot.limit);
+        const apiKey = process.env.YOUTUBE_DATA_API_KEY;
+        const requireEmail = Boolean(job.snapshot.requireEmail);
+        const existingRows = await work
+          .select({
+            normalizedLink: creators.normalizedLink,
+            youtubeSource: creators.youtubeSource,
+          })
+          .from(creators)
+          .where(eq(creators.product, job.product));
+        const existingChannelIds = new Set<string>();
+        for (const row of existingRows) {
+          if (row.youtubeSource?.channelId) {
+            existingChannelIds.add(row.youtubeSource.channelId);
+          }
+          const match = row.normalizedLink.match(/\/channel\/(UC[\w-]{22})$/);
+          if (match?.[1]) existingChannelIds.add(match[1]);
+        }
+
+        const collected = await collectYouTubeCreatorsUntilTarget({
+          targetCount: job.snapshot.limit,
+          minSubscribers: job.snapshot.minSubscribers,
+          requireEmail,
+          existingChannelIds,
+          maxPages: 10,
+          fetchPage: ({ pageToken, order, skipChannelIds }) =>
+            searchYouTubePage(apiKey, job.snapshot.keyword, {
+              pageToken,
+              order,
+              skipChannelIds,
+            }),
+          deepLookupContacts: (channelId, videoId) =>
+            discoverYouTubeContacts(apiKey, channelId, {
+              videoId,
+              scanExternalLinks: true,
+            }),
+        });
+
         const creatorIds: string[] = [];
         let added = 0;
-        for (const { name, source } of selected.sort((first, second) =>
-          first.source.channelId.localeCompare(second.source.channelId),
+        for (const { name, source, contact: best } of collected.creators.sort(
+          (first, second) =>
+            first.source.channelId.localeCompare(second.source.channelId),
         )) {
+          const contact: CreatorEngagement['contact'] = best
+            ? {
+                email: best.email,
+                source: best.source,
+                kind: '未知',
+              }
+            : null;
           const link = 'https://www.youtube.com/channel/' + source.channelId;
           const [created] = await work
             .insert(creators)
@@ -77,8 +115,11 @@ export async function reconcileCreatorDiscovery(db: Database) {
               link,
               normalizedLink: link,
               name,
-              email: '',
+              email: contact?.email ?? '',
               youtubeSource: source,
+              engagement: contact
+                ? { revision: 1, contact, draft: null, cooperation: null }
+                : null,
             })
             .onConflictDoNothing({
               target: [creators.product, creators.normalizedLink],
@@ -89,21 +130,39 @@ export async function reconcileCreatorDiscovery(db: Database) {
             added++;
             continue;
           }
+          const target = and(
+            eq(creators.product, job.product),
+            eq(creators.normalizedLink, link),
+            isNull(creators.deletedAt),
+          );
+          if (contact) {
+            await work
+              .update(creators)
+              .set({
+                email: contact.email,
+                engagement: sql`coalesce(${creators.engagement}, '{"draft":null,"cooperation":null}'::jsonb)
+                  || jsonb_build_object('contact', ${JSON.stringify(contact)}::jsonb,
+                    'revision', coalesce((${creators.engagement}->>'revision')::integer, 0) + 1)`,
+              })
+              .where(
+                and(
+                  target,
+                  eq(creators.email, ''),
+                  sql`${creators.engagement}->'contact'->>'email' is null`,
+                ),
+              );
+          }
           const [existing] = await work
             .select({ id: creators.id })
             .from(creators)
-            .where(
-              and(
-                eq(creators.product, job.product),
-                eq(creators.normalizedLink, link),
-              ),
-            );
+            .where(target);
           if (existing) creatorIds.push(existing.id);
         }
         return {
-          found: found.length,
-          matched: selected.length,
+          found: collected.found,
+          matched: collected.creators.length,
           added,
+          pagesSearched: collected.pagesSearched,
           creatorIds,
         };
       });

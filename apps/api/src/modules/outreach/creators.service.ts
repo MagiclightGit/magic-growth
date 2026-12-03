@@ -4,13 +4,21 @@ import {
   Inject,
   Injectable,
   NotFoundException,
+  ServiceUnavailableException,
 } from '@nestjs/common';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, asc, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
 import { growth, outreach } from '@guangmo/database';
+import {
+  discoverYouTubeContacts,
+  pickBestPublicContact,
+} from '@guangmo/agent/youtube';
 import {
   normalizeCreatorLink,
   type creatorInput,
   type creatorCsv,
+  type CreatorEnrichEmailsResult,
+  type CreatorOutreachState,
+  type CreatorPoolSummary,
   type CsvRow,
   type CreatorEngagement,
   type YouTubeSource,
@@ -20,6 +28,18 @@ import { DatabaseService } from '../../platform/database.module.js';
 import { exportCreatorCsv, readCreatorCsv } from './creator-csv.js';
 
 const { batches, creators } = outreach;
+const initialEngagement = (
+  email: string,
+  source: string,
+): CreatorEngagement | null =>
+  email
+    ? {
+        revision: 1,
+        contact: { email, source, kind: '未知' },
+        draft: null,
+        cooperation: null,
+      }
+    : null;
 const creatorFields = {
   id: creators.id,
   link: creators.link,
@@ -28,6 +48,7 @@ const creatorFields = {
   batchId: creators.batchId,
   createdAt: creators.createdAt,
   youtubeSource: creators.youtubeSource,
+  deletedAt: creators.deletedAt,
 };
 
 @Injectable()
@@ -36,26 +57,97 @@ export class CreatorsService {
     @Inject(DatabaseService) private readonly database: DatabaseService,
   ) {}
 
+  async summary(product: string): Promise<CreatorPoolSummary> {
+    const db = this.database.db;
+    const since = sql`date_trunc('day', now(), 'Asia/Shanghai')`;
+    const hasContactExpr = sql`coalesce(nullif(${creators.engagement}->'contact'->>'email', ''), nullif(${creators.email}, '')) is not null`;
+    const contactedExpr = sql`exists (
+      select 1 from ${outreach.messages} m
+      where m.product = ${creators.product}
+        and m.creator_id = ${creators.id}
+        and m.creator_outreach = true
+        and m.parent_id is null
+    )`;
+    const { rows } = await db.execute<CreatorPoolSummary>(sql`
+      select
+        (select count(*)::int from ${creators}
+          where product = ${product} and deleted_at is null and ${hasContactExpr}) as "withEmail",
+        (select count(*)::int from ${creators}
+          where product = ${product} and deleted_at is null and ${hasContactExpr} and not (${contactedExpr})) as "readyToSend",
+        (select count(*)::int from ${creators}
+          where product = ${product} and deleted_at is null and ${hasContactExpr} and ${contactedExpr}) as "contacted",
+        (select count(*)::int from ${creators}
+          where product = ${product} and deleted_at is null and not (${hasContactExpr})) as "missingEmail",
+        (select count(*)::int from ${creators}
+          where product = ${product} and deleted_at is null and ${hasContactExpr} and created_at >= ${since}) as "todayWithEmail",
+        coalesce((select sum((settings->>'limit')::int)::int from ${outreach.discoveryRules}
+          where product = ${product} and (settings->>'enabled')::boolean = true), 0) as "dailyEmailGoal"
+    `);
+    return (
+      rows[0] ?? {
+        withEmail: 0,
+        readyToSend: 0,
+        contacted: 0,
+        missingEmail: 0,
+        todayWithEmail: 0,
+        dailyEmailGoal: 0,
+      }
+    );
+  }
+
   list(
     product: string,
-    filters: { before?: string; q?: string; contact?: 'available' | 'missing' },
+    filters: {
+      before?: string;
+      q?: string;
+      contact?: 'available' | 'missing';
+      outreachStatus?: 'unsent' | 'contacted';
+    },
   ) {
-    const { before, q, contact } = filters;
+    const { before, q, contact, outreachStatus } = filters;
     const db = this.database.db;
     const hasContact = sql`coalesce(nullif(${creators.engagement}->'contact'->>'email', ''), nullif(${creators.email}, '')) is not null`;
+    const resolvedEmail = sql<string>`coalesce(nullif(${creators.engagement}->'contact'->>'email', ''), ${creators.email})`;
+    const outreachState = sql<CreatorOutreachState>`coalesce((
+      select m.status from ${outreach.messages} m
+      where m.product = ${creators.product}
+        and m.creator_id = ${creators.id}
+        and m.creator_outreach = true
+        and m.parent_id is null
+      order by m.created_at desc
+      limit 1
+    ), 'unsent')`;
+    const contactedExists = sql`exists (
+      select 1 from ${outreach.messages} m
+      where m.product = ${creators.product}
+        and m.creator_id = ${creators.id}
+        and m.creator_outreach = true
+        and m.parent_id is null
+    )`;
     return db
-      .select({ ...creatorFields, hasContact: sql<boolean>`${hasContact}` })
+      .select({
+        ...creatorFields,
+        email: resolvedEmail,
+        hasContact: sql<boolean>`${hasContact}`,
+        outreachState,
+      })
       .from(creators)
       .where(
         and(
           eq(creators.product, product),
+          isNull(creators.deletedAt),
           q
-            ? sql`strpos(lower(concat_ws(' ', ${creators.name}, ${creators.link}, ${creators.youtubeSource}->>'keyword')), lower(${q})) > 0`
+            ? sql`strpos(lower(concat_ws(' ', ${creators.name}, ${creators.link}, ${creators.youtubeSource}->>'keyword', ${resolvedEmail})), lower(${q})) > 0`
             : undefined,
           contact
             ? contact === 'available'
               ? hasContact
               : sql`not (${hasContact})`
+            : undefined,
+          outreachStatus
+            ? outreachStatus === 'unsent'
+              ? sql`not (${contactedExists})`
+              : contactedExists
             : undefined,
           before
             ? sql`(${creators.createdAt}, ${creators.id}) < (
@@ -80,7 +172,7 @@ export class CreatorsService {
         youtubeSource: creators.youtubeSource,
       })
       .from(creators)
-      .where(eq(creators.product, product))
+      .where(and(eq(creators.product, product), isNull(creators.deletedAt)))
       .orderBy(desc(creators.createdAt), desc(creators.id))
       .limit(5001);
     if (rows.length > 5000)
@@ -111,15 +203,155 @@ export class CreatorsService {
     ]);
   }
 
-  async youtubeChannel(product: string, id: string) {
+  async remove(product: string, id: string, actorId: string) {
+    return this.database.db.transaction(async (tx) => {
+      const match = and(eq(creators.product, product), eq(creators.id, id));
+      const [removed] = await tx
+        .update(creators)
+        .set({ deletedAt: new Date() })
+        .where(and(match, isNull(creators.deletedAt)))
+        .returning({ id: creators.id });
+      if (!removed) {
+        const [existing] = await tx
+          .select({ id: creators.id })
+          .from(creators)
+          .where(match);
+        if (!existing) throw new NotFoundException('创作者记录不存在');
+        return existing;
+      }
+      await tx.insert(growth.auditLog).values({
+        actorId,
+        action: 'outreach.creators.delete',
+        objectId: id,
+        details: { product },
+      });
+      return removed;
+    });
+  }
+
+  async youtubeSource(product: string, id: string) {
     const [creator] = await this.database.db
       .select({ source: creators.youtubeSource })
       .from(creators)
-      .where(and(eq(creators.id, id), eq(creators.product, product)));
+      .where(
+        and(
+          eq(creators.id, id),
+          eq(creators.product, product),
+          isNull(creators.deletedAt),
+        ),
+      );
     if (!creator) throw new NotFoundException('创作者记录不存在');
     if (!creator.source)
       throw new BadRequestException('此档案没有可查询的 YouTube 频道来源');
-    return creator.source.channelId;
+    return creator.source;
+  }
+
+  async enrichMissingEmails(
+    product: string,
+    options: { limit: number; offset: number },
+  ): Promise<CreatorEnrichEmailsResult> {
+    const apiKey = process.env.YOUTUBE_DATA_API_KEY?.trim();
+    if (!apiKey)
+      throw new ServiceUnavailableException(
+        '尚未配置 YouTube 数据源，请联系管理员',
+      );
+    const db = this.database.db;
+    const missingCondition = and(
+      eq(creators.product, product),
+      isNull(creators.deletedAt),
+      sql`${creators.youtubeSource} is not null`,
+      sql`coalesce(nullif(${creators.engagement}->'contact'->>'email', ''), nullif(${creators.email}, '')) is null`,
+    );
+    const [countRow] = await db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(creators)
+      .where(missingCondition);
+    const totalMissing = countRow?.count ?? 0;
+    const batch = await db
+      .select({
+        id: creators.id,
+        name: creators.name,
+        youtubeSource: creators.youtubeSource,
+      })
+      .from(creators)
+      .where(missingCondition)
+      .orderBy(asc(creators.createdAt), asc(creators.id))
+      .limit(options.limit)
+      .offset(options.offset);
+
+    const items: CreatorEnrichEmailsResult['items'] = [];
+    const concurrency = 4;
+    let index = 0;
+    let fatalError: string | null = null;
+    const worker = async () => {
+      while (index < batch.length && !fatalError) {
+        const current = batch[index++];
+        if (!current?.youtubeSource) continue;
+        try {
+          const contacts = await discoverYouTubeContacts(
+            apiKey,
+            current.youtubeSource.channelId,
+            {
+              videoId: current.youtubeSource.videoId,
+              scanExternalLinks: true,
+            },
+          );
+          const best = pickBestPublicContact(contacts);
+          if (!best) continue;
+          const contact: CreatorEngagement['contact'] = {
+            email: best.email,
+            source: best.source,
+            kind: '未知',
+          };
+          const [updated] = await db
+            .update(creators)
+            .set({
+              email: best.email,
+              engagement: sql`coalesce(${creators.engagement}, '{"draft":null,"cooperation":null}'::jsonb)
+                || jsonb_build_object('contact', ${JSON.stringify(contact)}::jsonb,
+                  'revision', coalesce((${creators.engagement}->>'revision')::integer, 0) + 1)`,
+            })
+            .where(
+              and(
+                eq(creators.id, current.id),
+                eq(creators.product, product),
+                isNull(creators.deletedAt),
+                sql`coalesce(nullif(${creators.engagement}->'contact'->>'email', ''), nullif(${creators.email}, '')) is null`,
+              ),
+            )
+            .returning({ id: creators.id });
+          if (updated) {
+            items.push({
+              id: current.id,
+              name: current.name,
+              email: best.email,
+              source: best.source,
+            });
+          }
+        } catch (error) {
+          const message = error instanceof Error ? error.message : '';
+          if (message.includes('未配置') || message.includes('请求受限')) {
+            fatalError = message;
+            return;
+          }
+          // skip individual creator lookup errors so batch completes cleanly
+        }
+      }
+    };
+    await Promise.all(
+      Array.from({ length: Math.min(concurrency, batch.length) }, () =>
+        worker(),
+      ),
+    );
+    if (fatalError && items.length === 0) {
+      throw new ServiceUnavailableException(fatalError);
+    }
+
+    const scanned = batch.length;
+    const enriched = items.length;
+    const remaining = Math.max(0, totalMissing - options.offset - scanned);
+    const nextOffset = remaining > 0 ? options.offset + scanned - enriched : 0;
+    return { scanned, enriched, remaining, nextOffset, items };
   }
 
   batch(product: string, id: string) {
@@ -130,11 +362,16 @@ export class CreatorsService {
   }
 
   async saveEngagement(product: string, id: string, input: CreatorEngagement) {
-    const match = and(eq(creators.product, product), eq(creators.id, id));
+    const match = and(
+      eq(creators.product, product),
+      eq(creators.id, id),
+      isNull(creators.deletedAt),
+    );
     const db = this.database.db;
     const [saved] = await db
       .update(creators)
       .set({
+        email: input.contact?.email ?? '',
         engagement: { ...input, revision: input.revision + 1 },
         contactVerification: sql`case when ${creators.contactVerification}->>'email' = ${input.contact?.email ?? null}
           then ${creators.contactVerification} else null end`,
@@ -158,7 +395,11 @@ export class CreatorsService {
   async verifyContact(product: string, id: string, actorId: string) {
     const db = this.database.db;
     return db.transaction(async (tx) => {
-      const target = and(eq(creators.id, id), eq(creators.product, product));
+      const target = and(
+        eq(creators.id, id),
+        eq(creators.product, product),
+        isNull(creators.deletedAt),
+      );
       const [creator] = await tx
         .select({
           engagement: creators.engagement,
@@ -195,12 +436,23 @@ export class CreatorsService {
     actorId: string,
     input: z.infer<typeof creatorInput>,
     youtubeSource?: YouTubeSource,
+    contactSource?: string,
   ) {
     const normalizedLink = normalizeCreatorLink(input.link)!;
     return this.database.db.transaction(async (tx) => {
       const [created] = await tx
         .insert(creators)
-        .values({ ...input, normalizedLink, product, actorId, youtubeSource })
+        .values({
+          ...input,
+          normalizedLink,
+          product,
+          actorId,
+          youtubeSource,
+          engagement: initialEngagement(
+            input.email,
+            contactSource || normalizedLink,
+          ),
+        })
         .onConflictDoNothing({
           target: [creators.product, creators.normalizedLink],
         })
@@ -215,6 +467,8 @@ export class CreatorsService {
             eq(creators.normalizedLink, normalizedLink),
           ),
         );
+      if (creator?.deletedAt)
+        throw new ConflictException('此频道已从资源库删除');
       return { duplicate: true, creator };
     });
   }
@@ -262,6 +516,10 @@ export class CreatorsService {
                   product,
                   actorId,
                   batchId: batch.id,
+                  engagement: initialEngagement(
+                    input.email,
+                    input.normalizedLink,
+                  ),
                 })),
               )
               .onConflictDoNothing({
@@ -272,7 +530,11 @@ export class CreatorsService {
       const createdKeys = new Set(created.map((row) => row.key));
       const existing = links.length
         ? await tx
-            .select({ key: creators.normalizedLink, id: creators.id })
+            .select({
+              key: creators.normalizedLink,
+              id: creators.id,
+              deletedAt: creators.deletedAt,
+            })
             .from(creators)
             .where(
               and(
@@ -284,12 +546,19 @@ export class CreatorsService {
               ),
             )
         : [];
-      const byKey = new Map(existing.map((row) => [row.key, row.id]));
+      const byKey = new Map(existing.map((row) => [row.key, row]));
       const seen = new Set<string>();
       const rows = parsed.map(({ result, input }): CsvRow => {
         if (!input) return result;
         const key = input.normalizedLink;
-        const creatorId = byKey.get(key);
+        const creator = byKey.get(key);
+        if (creator?.deletedAt)
+          return {
+            ...result,
+            status: 'failed',
+            reason: '此频道已从资源库删除',
+          };
+        const creatorId = creator?.id;
         if (seen.has(key))
           return {
             ...result,

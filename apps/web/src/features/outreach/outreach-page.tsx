@@ -10,8 +10,12 @@ import {
   canWrite,
   creatorInput,
   type Creator,
+  type CreatorEnrichEmailsResult,
+  type CreatorOutreachState,
+  type CreatorPoolSummary,
   type CsvBatch,
   type CsvRow,
+  type OutreachBatchSendResult,
   type OutreachMailbox,
 } from '@guangmo/contracts';
 import {
@@ -35,12 +39,26 @@ import {
 import { useProducts } from '@/features/products/product-context';
 import { api, dateTime, post } from '@/lib/api';
 import { memberQuery } from '@/lib/queries';
-import { CreatorDetail, MailboxStatus } from './outreach-mail';
+import { CreatorDetail, MailboxStatus, TemplateLibrary } from './outreach-mail';
+import { BatchSendPanel } from './outreach-batch-send';
 import { YouTubeDiscovery } from './youtube-discovery';
 import { OutreachInbox } from './outreach-inbox';
 import { OutreachCapacity } from './outreach-capacity';
 import { DiscoveryRules } from './discovery-rules';
 import { OutreachToday } from './outreach-today';
+
+const outreachStateMeta: Record<
+  CreatorOutreachState,
+  readonly [string, 'neutral' | 'warning' | 'info' | 'success' | 'danger']
+> = {
+  unsent: ['待首封', 'neutral'],
+  queued: ['已排期', 'warning'],
+  sending: ['发送中', 'info'],
+  sent: ['已发送', 'success'],
+  failed: ['发送失败', 'danger'],
+  stopped: ['已停发', 'neutral'],
+  uncertain: ['待核对', 'warning'],
+};
 
 export default function OutreachPage() {
   const { active, product } = useProducts();
@@ -64,19 +82,36 @@ export default function OutreachPage() {
       : 'creators';
   const query = (params.get('q') ?? '').slice(0, 160);
   const contactParam = params.get('contact');
-  const contact =
-    contactParam === 'available' || contactParam === 'missing'
-      ? contactParam
+  const contactTab: 'available' | 'missing' =
+    contactParam === 'missing' ? 'missing' : 'available';
+  const outreachParam = params.get('outreachStatus');
+  const outreachStatus: '' | 'unsent' | 'contacted' =
+    contactTab === 'available' &&
+    (outreachParam === 'unsent' || outreachParam === 'contacted')
+      ? outreachParam
       : '';
-  const [form, setForm] = useState<'link' | 'csv' | 'youtube' | null>(null);
+  const [form, setForm] = useState<
+    'link' | 'csv' | 'youtube' | 'templates' | 'batch-send' | null
+  >(null);
+  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [batchResult, setBatchResult] =
+    useState<OutreachBatchSendResult | null>(null);
+  const supportsTemplates = product.toLowerCase() === 'magictattoo';
   const base = `/outreach/${product}`;
+  const summary = useQuery({
+    queryKey: ['outreach-creator-summary', base],
+    queryFn: () => api<CreatorPoolSummary>(`${base}/creators/summary`),
+    enabled: !!product,
+    refetchInterval: 15000,
+  });
   const list = useInfiniteQuery({
-    queryKey: ['outreach-creators', product, query, contact],
+    queryKey: ['outreach-creators', product, query, contactTab, outreachStatus],
     queryFn: ({ pageParam }) => {
       const search = new URLSearchParams();
       if (pageParam) search.set('before', pageParam);
       if (query) search.set('q', query);
-      if (contact) search.set('contact', contact);
+      search.set('contact', contactTab);
+      if (outreachStatus) search.set('outreachStatus', outreachStatus);
       return api<Creator[]>(`${base}/creators?${search}`);
     },
     initialPageParam: '',
@@ -105,24 +140,70 @@ export default function OutreachPage() {
     setForm(null);
     window.scrollTo(0, 0);
   }
-  function changeView(value: string) {
+  function changeView(value: string, nextContactTab?: 'available' | 'missing') {
     const next = new URLSearchParams(params);
     if (value === 'creators') next.delete('view');
     else next.set('view', value);
+    if (nextContactTab) {
+      if (nextContactTab === 'available') next.delete('contact');
+      else next.set('contact', nextContactTab);
+      next.delete('outreachStatus');
+    }
     next.delete('creator');
     next.delete('batch');
     setParams(next);
     setForm(null);
+    setSelectedIds([]);
   }
-  const refresh = () =>
+  function changeContactTab(nextTab: 'available' | 'missing') {
+    const next = new URLSearchParams(params);
+    if (nextTab === 'available') next.delete('contact');
+    else next.set('contact', 'missing');
+    next.delete('outreachStatus');
+    next.delete('creator');
+    next.delete('batch');
+    setParams(next);
+    setForm(null);
+    setSelectedIds([]);
+    setBatchResult(null);
+  }
+  function changeOutreachStatus(nextStatus: '' | 'unsent' | 'contacted') {
+    const next = new URLSearchParams(params);
+    if (nextStatus) next.set('outreachStatus', nextStatus);
+    else next.delete('outreachStatus');
+    setParams(next);
+    setSelectedIds([]);
+  }
+  const refresh = () => {
     void client.invalidateQueries({ queryKey: ['outreach-creators', product] });
+    void client.invalidateQueries({
+      queryKey: ['outreach-creator-summary', base],
+    });
+    void client.invalidateQueries({ queryKey: ['outreach-today', base] });
+  };
+  const enrichEmails = useMutation({
+    mutationFn: (offset: number) =>
+      post<CreatorEnrichEmailsResult>(`${base}/creators/enrich-emails`, {
+        limit: 15,
+        offset,
+      }),
+    onSuccess: () => refresh(),
+  });
   const rows = list.data?.pages.flat() ?? [];
+  const unsentRowIds = rows
+    .filter((row) => (row.outreachState ?? 'unsent') === 'unsent')
+    .map((row) => row.id);
+  const selectedUnsentIds = selectedIds.filter((id) =>
+    unsentRowIds.includes(id),
+  );
+  const allUnsentSelected =
+    unsentRowIds.length > 0 && selectedUnsentIds.length === unsentRowIds.length;
 
   return (
     <div className="min-w-0 space-y-3">
       <PageHeading
         title="创作者建联"
-        description="管理产品下的创作者资源与 Gmail 试接记录。"
+        description="管理产品下的创作者资源与建联记录。"
         action={
           <Button variant="outline" asChild>
             <Link to={product ? `/tasks?product=${product}` : '/tasks'}>
@@ -194,10 +275,74 @@ export default function OutreachPage() {
           {view === 'creators' && (
             <>
               <FilterBar className="mb-0">
-                <div className="flex flex-wrap items-center gap-2">
-                  <h2 className="mr-auto text-sm font-semibold">创作者资源</h2>
+                <div className="flex flex-wrap items-center gap-2 border-b pb-2">
+                  <nav
+                    aria-label="创作者邮箱分类"
+                    className="mr-auto flex flex-wrap items-center gap-1"
+                  >
+                    <button
+                      type="button"
+                      aria-current={
+                        contactTab === 'available' ? 'page' : undefined
+                      }
+                      className={`-mb-[9px] border-b-2 px-3 py-1.5 text-[13px] ${
+                        contactTab === 'available'
+                          ? 'border-primary font-semibold text-primary'
+                          : 'border-transparent text-muted-foreground hover:text-foreground'
+                      }`}
+                      onClick={() => changeContactTab('available')}
+                    >
+                      可发信（已有邮箱
+                      {summary.data ? ` · ${summary.data.withEmail}` : ''}）
+                    </button>
+                    <button
+                      type="button"
+                      aria-current={
+                        contactTab === 'missing' ? 'page' : undefined
+                      }
+                      className={`-mb-[9px] border-b-2 px-3 py-1.5 text-[13px] ${
+                        contactTab === 'missing'
+                          ? 'border-primary font-semibold text-primary'
+                          : 'border-transparent text-muted-foreground hover:text-foreground'
+                      }`}
+                      onClick={() => changeContactTab('missing')}
+                    >
+                      待补邮箱
+                      {summary.data ? `（${summary.data.missingEmail}）` : ''}
+                    </button>
+                  </nav>
+                  {summary.data && (
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      今日新增有邮箱 {summary.data.todayWithEmail}
+                      {summary.data.dailyEmailGoal > 0
+                        ? ` / 目标 ${summary.data.dailyEmailGoal}`
+                        : ''}
+                    </span>
+                  )}
+                  {supportsTemplates && contactTab === 'available' && (
+                    <Button
+                      variant={form === 'templates' ? 'secondary' : 'outline'}
+                      aria-expanded={form === 'templates'}
+                      onClick={() =>
+                        setForm(form === 'templates' ? null : 'templates')
+                      }
+                    >
+                      查看邮件模板
+                    </Button>
+                  )}
                   {writable ? (
                     <>
+                      {contactTab === 'missing' && (
+                        <Button
+                          variant="default"
+                          disabled={enrichEmails.isPending}
+                          onClick={() => enrichEmails.mutate(0)}
+                        >
+                          {enrichEmails.isPending
+                            ? '正在补全邮箱…'
+                            : '补全公开邮箱'}
+                        </Button>
+                      )}
                       <Button
                         variant={form === 'youtube' ? 'secondary' : 'outline'}
                         aria-expanded={form === 'youtube'}
@@ -208,7 +353,13 @@ export default function OutreachPage() {
                         搜索 YouTube
                       </Button>
                       <Button
-                        variant={form === 'link' ? 'secondary' : 'default'}
+                        variant={
+                          form === 'link'
+                            ? 'secondary'
+                            : contactTab === 'available'
+                              ? 'default'
+                              : 'outline'
+                        }
                         aria-expanded={form === 'link'}
                         onClick={() => setForm(form === 'link' ? null : 'link')}
                       >
@@ -236,23 +387,21 @@ export default function OutreachPage() {
                 </div>
                 <search className="mt-2">
                   <form
-                    key={JSON.stringify([query, contact])}
+                    key={JSON.stringify([query, contactTab, outreachStatus])}
                     aria-label="筛选创作者"
                     className="flex flex-wrap items-end gap-2"
                     onSubmit={(event) => {
                       event.preventDefault();
                       const fields = new FormData(event.currentTarget);
                       const next = new URLSearchParams(params);
-                      for (const key of ['q', 'contact']) {
-                        const value = String(fields.get(key) ?? '').trim();
-                        if (value) next.set(key, value);
-                        else next.delete(key);
-                      }
+                      const qVal = String(fields.get('q') ?? '').trim();
+                      if (qVal) next.set('q', qVal);
+                      else next.delete('q');
                       setParams(next);
                     }}
                   >
                     <label className="min-w-0 grow space-y-1 text-xs">
-                      <span>名称、链接或发现关键词</span>
+                      <span>名称、邮箱、链接或发现关键词</span>
                       <Input
                         type="search"
                         name="q"
@@ -260,25 +409,164 @@ export default function OutreachPage() {
                         defaultValue={query}
                       />
                     </label>
-                    <div className="space-y-1 text-xs">
-                      <label htmlFor="outreach-contact-filter">联系方式</label>
-                      <select
-                        id="outreach-contact-filter"
-                        name="contact"
-                        defaultValue={contact}
-                        className="block h-8 rounded-md border border-input bg-card px-2 text-sm"
-                      >
-                        <option value="">全部</option>
-                        <option value="available">已登记</option>
-                        <option value="missing">待补全</option>
-                      </select>
-                    </div>
+                    {contactTab === 'available' && (
+                      <div className="space-y-1 text-xs">
+                        <label htmlFor="outreach-status-filter">发信状态</label>
+                        <select
+                          id="outreach-status-filter"
+                          value={outreachStatus}
+                          onChange={(event) =>
+                            changeOutreachStatus(
+                              event.target.value as '' | 'unsent' | 'contacted',
+                            )
+                          }
+                          className="block h-8 rounded-md border border-input bg-card px-2 text-sm"
+                        >
+                          <option value="">
+                            全部有邮箱
+                            {summary.data ? ` (${summary.data.withEmail})` : ''}
+                          </option>
+                          <option value="unsent">
+                            仅待首封
+                            {summary.data
+                              ? ` (${summary.data.readyToSend})`
+                              : ''}
+                          </option>
+                          <option value="contacted">
+                            已排期 / 已发送
+                            {summary.data ? ` (${summary.data.contacted})` : ''}
+                          </option>
+                        </select>
+                      </div>
+                    )}
                     <Button type="submit" variant="outline">
                       筛选
                     </Button>
                   </form>
                 </search>
+                {writable &&
+                  contactTab === 'available' &&
+                  unsentRowIds.length > 0 && (
+                    <div className="mt-2 flex flex-wrap items-center gap-2 border-t pt-2 text-xs">
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        onClick={() =>
+                          setSelectedIds(allUnsentSelected ? [] : unsentRowIds)
+                        }
+                      >
+                        {allUnsentSelected
+                          ? '取消全选'
+                          : `全选本页待首封（${unsentRowIds.length}）`}
+                      </Button>
+                      {selectedUnsentIds.length > 0 && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          onClick={() =>
+                            setForm(form === 'batch-send' ? null : 'batch-send')
+                          }
+                        >
+                          {form === 'batch-send'
+                            ? '收起批量发信'
+                            : `批量排期发信（已选 ${selectedUnsentIds.length} 位）`}
+                        </Button>
+                      )}
+                      <span className="text-muted-foreground">
+                        选中未发首封的创作者后，可一键按美东三个随机时段自动排期发送。
+                      </span>
+                    </div>
+                  )}
+                {batchResult && (
+                  <div
+                    role="status"
+                    className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-status-info-bg px-2.5 py-1.5 text-xs text-status-info-fg"
+                  >
+                    <span>
+                      批量排期完成：已成功加入发送队列 {batchResult.queued} 封
+                      {batchResult.skipped.length > 0
+                        ? `，跳过 ${batchResult.skipped.length} 位（${batchResult.skipped
+                            .slice(0, 3)
+                            .map((s) => `${s.name}：${s.reason}`)
+                            .join('；')}）`
+                        : '。'}
+                    </span>
+                    <button
+                      type="button"
+                      className="ml-auto underline"
+                      onClick={() => setBatchResult(null)}
+                    >
+                      关闭
+                    </button>
+                  </div>
+                )}
+                {enrichEmails.error && (
+                  <p
+                    role="alert"
+                    className="mt-2 text-xs text-status-danger-fg"
+                  >
+                    {enrichEmails.error.message}
+                  </p>
+                )}
+                {enrichEmails.data && (
+                  <div
+                    role="status"
+                    className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-status-info-bg px-2.5 py-1.5 text-xs text-status-info-fg"
+                  >
+                    <span>
+                      {enrichEmails.data.scanned === 0
+                        ? '当前没有待补全的 YouTube 创作者。'
+                        : `本次扫描 ${enrichEmails.data.scanned} 位 YouTube 创作者，成功补全 ${enrichEmails.data.enriched} 个公开邮箱。`}
+                      {enrichEmails.data.remaining > 0 &&
+                        ` 还有 ${enrichEmails.data.remaining} 位未扫描。`}
+                    </span>
+                    {enrichEmails.data.remaining > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-6 bg-card px-2 text-xs"
+                        disabled={enrichEmails.isPending}
+                        onClick={() =>
+                          enrichEmails.mutate(enrichEmails.data.nextOffset)
+                        }
+                      >
+                        继续扫下一批
+                      </Button>
+                    )}
+                    <button
+                      type="button"
+                      className="ml-auto text-xs underline"
+                      onClick={() => enrichEmails.reset()}
+                    >
+                      关闭
+                    </button>
+                  </div>
+                )}
               </FilterBar>
+              {writable &&
+                contactTab === 'available' &&
+                form === 'batch-send' &&
+                selectedUnsentIds.length > 0 && (
+                  <BatchSendPanel
+                    base={base}
+                    creatorIds={selectedUnsentIds}
+                    supportsTemplates={supportsTemplates}
+                    admin={admin}
+                    mailbox={mailbox.data}
+                    onClose={() => setForm(null)}
+                    onDone={(result) => {
+                      setBatchResult(result);
+                      setSelectedIds([]);
+                      setForm(null);
+                      refresh();
+                    }}
+                  />
+                )}
+              {supportsTemplates && form === 'templates' && (
+                <TemplateLibrary base={base} onClose={() => setForm(null)} />
+              )}
               {writable && form === 'youtube' && (
                 <YouTubeDiscovery key={product} base={base} onSaved={refresh} />
               )}
@@ -311,6 +599,15 @@ export default function OutreachPage() {
               writable={writable}
               admin={admin}
               onClose={() => showDetail('creator')}
+              onDeleted={() => {
+                showDetail('creator');
+                void client.invalidateQueries({
+                  queryKey: ['outreach-creators', product],
+                });
+                void client.invalidateQueries({
+                  queryKey: ['outreach-detail', base, creatorId],
+                });
+              }}
               onBatch={(id) => showDetail('batch', id)}
             />
           )}
@@ -360,42 +657,97 @@ export default function OutreachPage() {
                 <Table className="table-fixed">
                   <TableHeader>
                     <TableRow className="bg-muted/60">
-                      <TableHead className="w-1/2">创作者</TableHead>
-                      <TableHead>来源</TableHead>
-                      <TableHead>邮箱</TableHead>
+                      {writable && contactTab === 'available' && (
+                        <TableHead className="w-10">
+                          <input
+                            type="checkbox"
+                            aria-label="全选本页待首封创作者"
+                            checked={allUnsentSelected}
+                            disabled={unsentRowIds.length === 0}
+                            onChange={(event) =>
+                              setSelectedIds(
+                                event.target.checked ? unsentRowIds : [],
+                              )
+                            }
+                          />
+                        </TableHead>
+                      )}
+                      <TableHead className="w-2/5">创作者</TableHead>
+                      <TableHead className="w-24">来源</TableHead>
+                      <TableHead>
+                        {contactTab === 'available' ? '商务邮箱' : '邮箱状态'}
+                      </TableHead>
+                      {contactTab === 'available' && (
+                        <TableHead className="w-28">建联进度</TableHead>
+                      )}
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {rows.map((row) => (
-                      <TableRow key={row.id}>
-                        <TableCell className="whitespace-normal">
-                          <Button
-                            className="h-auto max-w-full justify-start px-0 text-left whitespace-normal break-all"
-                            size="sm"
-                            variant="link"
-                            onClick={() => showDetail('creator', row.id)}
-                          >
-                            {row.name || row.link}
-                          </Button>
-                        </TableCell>
-                        <TableCell>
-                          {row.youtubeSource
-                            ? 'YouTube'
-                            : row.batchId
-                              ? 'CSV'
-                              : '手动录入'}
-                        </TableCell>
-                        <TableCell>
-                          {(row.hasContact ?? Boolean(row.email)) ? (
-                            <Badge variant="warning">未核验</Badge>
-                          ) : (
-                            <span className="text-muted-foreground">
-                              未填写
-                            </span>
+                    {rows.map((row) => {
+                      const state: CreatorOutreachState =
+                        row.outreachState ?? 'unsent';
+                      const selectable =
+                        writable &&
+                        contactTab === 'available' &&
+                        state === 'unsent';
+                      const checked = selectedUnsentIds.includes(row.id);
+                      return (
+                        <TableRow key={row.id}>
+                          {writable && contactTab === 'available' && (
+                            <TableCell>
+                              <input
+                                type="checkbox"
+                                aria-label={`选择 ${row.name || row.link}`}
+                                disabled={!selectable}
+                                checked={checked}
+                                onChange={(event) =>
+                                  setSelectedIds((prev) =>
+                                    event.target.checked
+                                      ? [...new Set([...prev, row.id])]
+                                      : prev.filter((item) => item !== row.id),
+                                  )
+                                }
+                              />
+                            </TableCell>
                           )}
-                        </TableCell>
-                      </TableRow>
-                    ))}
+                          <TableCell className="whitespace-normal">
+                            <Button
+                              className="h-auto max-w-full justify-start px-0 text-left whitespace-normal break-all"
+                              size="sm"
+                              variant="link"
+                              onClick={() => showDetail('creator', row.id)}
+                            >
+                              {row.name || row.link}
+                            </Button>
+                          </TableCell>
+                          <TableCell>
+                            {row.youtubeSource
+                              ? 'YouTube'
+                              : row.batchId
+                                ? 'CSV'
+                                : '手动录入'}
+                          </TableCell>
+                          <TableCell className="whitespace-normal break-all">
+                            {(row.hasContact ?? Boolean(row.email)) ? (
+                              <span className="text-xs text-foreground">
+                                {row.email || '已登记'}
+                              </span>
+                            ) : (
+                              <span className="text-muted-foreground">
+                                待补邮箱
+                              </span>
+                            )}
+                          </TableCell>
+                          {contactTab === 'available' && (
+                            <TableCell>
+                              <Badge variant={outreachStateMeta[state][1]}>
+                                {outreachStateMeta[state][0]}
+                              </Badge>
+                            </TableCell>
+                          )}
+                        </TableRow>
+                      );
+                    })}
                   </TableBody>
                 </Table>
                 <div className="flex items-center justify-between gap-2 border-t px-3 py-2 text-xs text-muted-foreground">
@@ -414,13 +766,19 @@ export default function OutreachPage() {
               </section>
             ) : (
               <EmptyState
-                title={query || contact ? '没有匹配的创作者' : '暂无创作者'}
+                title={
+                  query || outreachStatus
+                    ? '没有匹配的创作者'
+                    : contactTab === 'available'
+                      ? '暂无已有邮箱的创作者'
+                      : '暂无待补邮箱的创作者'
+                }
                 description={
-                  query || contact
-                    ? '调整关键词或联系方式再试。'
-                    : writable
-                      ? '手动录入链接或通过 CSV 导入。'
-                      : '有写权限的成员录入后可在此查看。'
+                  query || outreachStatus
+                    ? '调整关键词或筛选状态再试。'
+                    : contactTab === 'available'
+                      ? '可以在「待补邮箱」里点击补全，或在「寻找任务」中设置每日有邮箱寻人目标。'
+                      : '所有创作者均已补全邮箱，或前往「寻找任务」发现更多创作者。'
                 }
               />
             ))}
@@ -473,7 +831,7 @@ function CreatorForm({
         { name: 'name', title: '创作者名称', required: false, type: 'text' },
         {
           name: 'email',
-          title: '邮箱（录入后为未核验）',
+          title: '联系邮箱（选填，填写后可直接发信）',
           required: false,
           type: 'email',
         },

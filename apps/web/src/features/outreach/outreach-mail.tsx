@@ -1,10 +1,16 @@
-import { useState, type FormEvent } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import type {
-  Creator,
-  OutreachMailbox,
-  OutreachMessage,
-  OutreachReply,
+import {
+  OUTREACH_SEND_WINDOWS,
+  creatorEngagementInput,
+  type Creator,
+  type CreatorEngagement,
+  type MagicTattooTemplateId,
+  type OutreachMailTemplate,
+  type OutreachMailbox,
+  type OutreachMailboxItem,
+  type OutreachMessage,
+  type OutreachReply,
 } from '@guangmo/contracts';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -12,14 +18,8 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { ErrorState, Loading } from '@/components/page-state';
 import { api, dateTime, post } from '@/lib/api';
-import { CreatorEngagementForm } from './creator-engagement';
-
-const mailboxStatus = {
-  unconfigured: ['未配置', 'neutral'],
-  pending: ['待检查', 'info'],
-  connected: ['已连接', 'success'],
-  failed: ['失败', 'danger'],
-} as const;
+import { ContactSection, CooperationSection } from './creator-engagement';
+export { MailboxStatus } from './outreach-mailboxes';
 
 const mailStatus = {
   queued: ['待处理', 'warning'],
@@ -30,75 +30,20 @@ const mailStatus = {
   uncertain: ['待核对', 'warning'],
 } as const;
 
-export function MailboxStatus({
-  mailbox,
-  admin,
-}: {
-  mailbox: OutreachMailbox;
-  admin: boolean;
-}) {
-  const client = useQueryClient();
-  const pause = useMutation({
-    mutationFn: () =>
-      post<OutreachMailbox>('/outreach/mailbox/pause', {
-        paused: !mailbox.paused,
-      }),
-    onSuccess: (data) => client.setQueryData(['outreach-mailbox'], data),
-  });
-  return (
-    <section
-      className="min-w-0 rounded-lg border bg-card p-3"
-      aria-label="Gmail 试接邮箱"
-    >
-      <div className="flex flex-wrap items-center gap-2">
-        <h2 className="text-sm font-semibold">Gmail 试接</h2>
-        <Badge variant={mailboxStatus[mailbox.status][1]}>
-          {mailboxStatus[mailbox.status][0]}
-        </Badge>
-        {mailbox.paused && <Badge variant="warning">已暂停</Badge>}
-        {mailbox.address && (
-          <span className="min-w-0 text-xs break-all text-muted-foreground">
-            {mailbox.address}
-          </span>
-        )}
-        {admin &&
-          mailbox.address &&
-          (mailbox.recipients.length > 0 || mailbox.creatorDailyLimit > 0) && (
-            <Button
-              className="ml-auto"
-              variant="outline"
-              size="sm"
-              disabled={pause.isPending}
-              onClick={() => pause.mutate()}
-            >
-              {mailbox.paused ? '恢复发信' : '暂停发信'}
-            </Button>
-          )}
-      </div>
-      {(mailbox.error || mailbox.status === 'unconfigured') && (
-        <p className="mt-2 text-xs text-muted-foreground">
-          {mailbox.error ?? '请联系管理员配置试接邮箱与受控收件地址。'}
-        </p>
-      )}
-      {mailbox.paused && (
-        <p className="mt-2 text-xs text-muted-foreground">
-          待发邮件已保留，恢复时会重新检查回复和退订。
-        </p>
-      )}
-      {pause.error && (
-        <p role="alert" className="mt-2 text-xs text-status-danger-fg">
-          {pause.error.message}
-        </p>
-      )}
-    </section>
-  );
-}
+const templateNames: Record<string, string> = {
+  partnership: '合作咨询',
+  sponsorship: '视频赞助',
+  general: '通用合作',
+  paid: '付费合作',
+};
 
 type Detail = {
   creator: Creator;
   messages: OutreachMessage[];
   replies: (OutreachReply & { rootId: string })[];
 };
+
+type DetailTab = 'mail' | 'contact' | 'cooperation';
 
 export function CreatorDetail({
   base,
@@ -107,6 +52,7 @@ export function CreatorDetail({
   writable,
   admin,
   onClose,
+  onDeleted,
   onBatch,
 }: {
   base: string;
@@ -115,9 +61,12 @@ export function CreatorDetail({
   writable: boolean;
   admin: boolean;
   onClose: () => void;
+  onDeleted: () => void;
   onBatch: (id: string) => void;
 }) {
+  const [tab, setTab] = useState<DetailTab>('mail');
   const [composing, setComposing] = useState(false);
+  const composeId = useId();
   const client = useQueryClient();
   const [notice, setNotice] = useState('');
   const detail = useQuery({
@@ -126,161 +75,517 @@ export function CreatorDetail({
     refetchInterval: 10000,
   });
   const { creator, messages, replies } = detail.data ?? {};
-  const contact =
-    mailbox?.creatorDailyLimit &&
-    mailbox.status === 'connected' &&
-    !mailbox.paused
-      ? creator?.engagement?.contact?.email
-      : undefined;
+  const canEdit = writable && !creator?.deletedAt;
+  const savedContact = creator?.engagement?.contact?.email;
+  const mailboxBlock = !mailbox
+    ? '正在读取发件池状态。'
+    : mailbox.status !== 'connected'
+      ? '发件池暂未连通，请在顶部检查 Resend 或 Google 发件箱配置。'
+      : !mailbox.creatorDailyLimit
+        ? '管理员尚未开启正式发信额度。'
+        : mailbox.paused
+          ? '发件池已暂停，恢复后即可发送。'
+          : undefined;
+  const contact = savedContact && !mailboxBlock ? savedContact : undefined;
+  const hasTestRecipients = (mailbox?.recipients?.length ?? 0) > 0;
+  const needsEmailFirst = !savedContact && !hasTestRecipients;
+
+  const invalidateLists = () => {
+    void client.invalidateQueries({ queryKey: ['outreach-creators'] });
+    void client.invalidateQueries({
+      queryKey: ['outreach-creator-summary', base],
+    });
+    void client.invalidateQueries({ queryKey: ['outreach-today', base] });
+  };
+
+  const updateEngagementCache = (
+    engagement: CreatorEngagement,
+    message: string,
+  ) => {
+    client.setQueryData<Detail>(
+      ['outreach-detail', base, id],
+      (current) =>
+        current && {
+          ...current,
+          creator: {
+            ...current.creator,
+            email: engagement.contact?.email ?? '',
+            engagement,
+          },
+        },
+    );
+    setNotice(message);
+    void detail.refetch();
+    invalidateLists();
+  };
+
   const refresh = (message: string) => {
     setNotice(message);
     void detail.refetch();
+    invalidateLists();
   };
+
+  const stageLabel = creator?.engagement?.cooperation?.stage;
+  const messageCount = messages?.length ?? 0;
+
   return (
     <section
-      className="min-w-0 space-y-3 rounded-lg border bg-card p-3"
+      className="min-w-0 rounded-lg border bg-card"
       aria-label="创作者详情"
     >
-      <div className="flex items-start justify-between gap-2">
-        <h2 className="min-w-0 text-sm font-semibold break-all">
-          {creator?.name || '创作者详情'}
-        </h2>
-        <Button variant="ghost" size="sm" onClick={onClose}>
-          关闭详情
-        </Button>
+      {/* Header bar */}
+      <div className="flex flex-wrap items-start justify-between gap-2 border-b p-3">
+        <div className="min-w-0 space-y-1">
+          <div className="flex flex-wrap items-center gap-2">
+            <h2 className="min-w-0 text-sm font-semibold break-all">
+              {creator?.name || '创作者详情'}
+            </h2>
+            {creator?.deletedAt && <Badge variant="neutral">已删除</Badge>}
+            {creator && (
+              <Badge variant="neutral">
+                {creator.youtubeSource
+                  ? 'YouTube'
+                  : creator.batchId
+                    ? 'CSV 导入'
+                    : '手动录入'}
+              </Badge>
+            )}
+            {creator &&
+              (savedContact ? (
+                <Badge variant="success">可发信</Badge>
+              ) : creator.email ? (
+                <Badge variant="warning">待确认邮箱</Badge>
+              ) : (
+                <Badge variant="neutral">待补邮箱</Badge>
+              ))}
+          </div>
+          {creator && (
+            <div className="flex flex-wrap items-center gap-x-3 gap-y-1 text-xs text-muted-foreground">
+              <a
+                href={creator.link}
+                target="_blank"
+                rel="noreferrer"
+                className="break-all text-primary hover:underline"
+              >
+                {creator.link}
+              </a>
+              {(savedContact || creator.email) && (
+                <span className="break-all">
+                  邮箱：{savedContact || creator.email}
+                </span>
+              )}
+              {creator.youtubeSource && (
+                <a
+                  className="text-primary hover:underline"
+                  href={`https://www.youtube.com/watch?v=${creator.youtubeSource.videoId}`}
+                  target="_blank"
+                  rel="noreferrer"
+                >
+                  来源视频（{creator.youtubeSource.keyword}）
+                </a>
+              )}
+              {creator.batchId && (
+                <button
+                  type="button"
+                  className="text-primary hover:underline"
+                  onClick={() => onBatch(creator.batchId!)}
+                >
+                  查看导入批次
+                </button>
+              )}
+            </div>
+          )}
+        </div>
+        <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+          {creator && canEdit && (
+            <Button
+              size="sm"
+              aria-expanded={composing}
+              aria-controls={composing ? composeId : undefined}
+              onClick={() => {
+                setTab('mail');
+                setComposing((open) => !open);
+              }}
+            >
+              {composing ? '收起写信' : '写邮件'}
+            </Button>
+          )}
+          {creator && canEdit && (
+            <DeleteCreatorButton
+              base={base}
+              creator={creator}
+              onDeleted={onDeleted}
+            />
+          )}
+          <Button variant="ghost" size="sm" onClick={onClose}>
+            关闭
+          </Button>
+        </div>
       </div>
-      {detail.isPending && <Loading />}
-      {detail.error && (
-        <ErrorState error={detail.error} retry={() => void detail.refetch()} />
+
+      {detail.isPending && (
+        <div className="p-3">
+          <Loading />
+        </div>
       )}
+      {detail.error && (
+        <div className="p-3">
+          <ErrorState
+            error={detail.error}
+            retry={() => void detail.refetch()}
+          />
+        </div>
+      )}
+
       {creator && (
         <>
-          <dl className="space-y-2 text-[13px]">
-            <div>
-              <dt className="text-xs font-medium text-muted-foreground">
-                原始链接
-              </dt>
-              <dd className="break-all">{creator.link}</dd>
-            </div>
-            <div>
-              <dt className="text-xs font-medium text-muted-foreground">
-                录入来源
-              </dt>
-              <dd>
-                {creator.youtubeSource ? (
-                  <>
-                    <a
-                      className="text-primary hover:underline"
-                      href={`https://www.youtube.com/watch?v=${creator.youtubeSource.videoId}`}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      {creator.youtubeSource.videoTitle || 'YouTube 匹配视频'}
-                    </a>
-                    <div className="text-xs text-muted-foreground">
-                      {creator.youtubeSource.keyword} ·{' '}
-                      {dateTime(creator.youtubeSource.collectedAt)}
-                    </div>
-                  </>
-                ) : creator.batchId ? (
-                  <Button
-                    className="h-auto px-0"
-                    variant="link"
-                    size="sm"
-                    onClick={() => onBatch(creator.batchId!)}
-                  >
-                    查看 CSV 导入批次
-                  </Button>
-                ) : (
-                  '手动录入'
+          {/* Section tabs */}
+          <nav
+            aria-label="创作者详情分区"
+            className="flex flex-wrap gap-1 border-b px-3"
+          >
+            {(
+              [
+                {
+                  id: 'mail',
+                  label: messageCount
+                    ? `发信与往来 (${messageCount})`
+                    : '发信与往来',
+                },
+                {
+                  id: 'contact',
+                  label: savedContact ? '联系资料' : '联系资料（待完善）',
+                },
+                {
+                  id: 'cooperation',
+                  label: stageLabel ? `合作进展 · ${stageLabel}` : '合作进展',
+                },
+              ] as const
+            ).map((item) => {
+              const active = tab === item.id;
+              return (
+                <button
+                  key={item.id}
+                  type="button"
+                  aria-current={active ? 'page' : undefined}
+                  className={`-mb-px border-b-2 px-3 py-2 text-[13px] ${
+                    active
+                      ? 'border-primary font-medium text-primary'
+                      : 'border-transparent text-muted-foreground hover:text-foreground'
+                  }`}
+                  onClick={() => setTab(item.id)}
+                >
+                  {item.label}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="space-y-3 p-3">
+            {notice && (
+              <p
+                role="status"
+                className="rounded-md bg-status-info-bg px-2.5 py-1.5 text-xs text-status-info-fg"
+              >
+                {notice}
+              </p>
+            )}
+
+            {tab === 'mail' && (
+              <div className="space-y-3">
+                {canEdit && composing && (
+                  <div id={composeId}>
+                    {needsEmailFirst ? (
+                      <ContactSection
+                        key={`quick-contact-${creator.id}-${creator.engagement?.revision ?? 0}`}
+                        creator={creator}
+                        base={base}
+                        writable={canEdit}
+                        compact
+                        onSaved={(engagement) => {
+                          updateEngagementCache(
+                            engagement,
+                            '收件邮箱已确认，现在可以直接写信发送。',
+                          );
+                        }}
+                      />
+                    ) : (
+                      <Compose
+                        base={base}
+                        creator={creator}
+                        admin={admin}
+                        recipients={mailbox?.recipients ?? []}
+                        mailboxes={mailbox?.mailboxes ?? []}
+                        contact={contact}
+                        mailboxBlock={savedContact ? mailboxBlock : undefined}
+                        onDraftSaved={(engagement) => {
+                          updateEngagementCache(engagement, '邮件草稿已保存。');
+                        }}
+                        onSent={() => {
+                          setComposing(false);
+                          refresh('邮件已加入发送队列，可在下方查看发送结果。');
+                        }}
+                      />
+                    )}
+                  </div>
                 )}
-              </dd>
-            </div>
-            {creator.email && (
-              <div>
-                <dt className="text-xs font-medium text-muted-foreground">
-                  联系邮箱
-                </dt>
-                <dd className="flex flex-wrap items-center gap-2 break-all">
-                  <span className="min-w-0">{creator.email}</span>
-                  <Badge variant="warning">未核验</Badge>
-                </dd>
+
+                {!messages?.length ? (
+                  <div className="rounded-md border bg-muted/30 px-3 py-4 text-center text-xs text-muted-foreground">
+                    还没有给这位创作者发过邮件。
+                    {canEdit && !composing && (
+                      <Button
+                        variant="link"
+                        size="sm"
+                        className="ml-1 h-auto px-1 text-xs"
+                        onClick={() => setComposing(true)}
+                      >
+                        现在写一封
+                      </Button>
+                    )}
+                  </div>
+                ) : (
+                  <div className="space-y-2.5">
+                    {messages.map((mail) => (
+                      <MailRecord
+                        key={mail.id}
+                        base={base}
+                        mail={mail}
+                        admin={admin && canEdit}
+                        writable={canEdit}
+                        currentMailbox={Boolean(
+                          mailbox?.mailboxes?.some(
+                            (item) =>
+                              item.enabled &&
+                              item.provider === mail.provider &&
+                              item.address === mail.mailbox,
+                          ) ??
+                          (mail.provider === 'resend' &&
+                            mailbox?.addresses.includes(mail.mailbox)),
+                        )}
+                        followups={messages.filter(
+                          (item) => item.parentId === mail.id,
+                        )}
+                        replies={
+                          replies?.filter(
+                            (reply) => reply.rootId === mail.id,
+                          ) ?? []
+                        }
+                        onChange={refresh}
+                      />
+                    ))}
+                  </div>
+                )}
               </div>
             )}
-          </dl>
-          <CreatorEngagementForm
-            creator={creator}
-            base={base}
-            writable={writable}
-            onSaved={(engagement) => {
-              client.setQueryData<Detail>(
-                ['outreach-detail', base, id],
-                (current) =>
-                  current && {
-                    ...current,
-                    creator: { ...current.creator, engagement },
-                  },
-              );
-              refresh('建联资料已保存');
-            }}
-          />
-          <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-3">
-            <h3 className="text-sm font-semibold">邮件记录</h3>
-            {writable && (!!mailbox?.recipients.length || contact) && (
-              <Button
-                variant="outline"
-                size="sm"
-                aria-expanded={composing}
-                onClick={() => setComposing(!composing)}
-              >
-                {composing
-                  ? '关闭发信表单'
-                  : contact
-                    ? '新建邮件'
-                    : '新建测试邮件'}
-              </Button>
-            )}
-          </div>
-          {writable &&
-            composing &&
-            mailbox &&
-            (!!mailbox.recipients.length || contact) && (
-              <Compose
+
+            {tab === 'contact' && (
+              <ContactSection
+                key={`contact-${creator.id}-${creator.engagement?.revision ?? 0}`}
+                creator={creator}
                 base={base}
-                id={id}
-                admin={admin}
-                recipients={mailbox.recipients}
-                contact={contact}
-                draft={creator.engagement?.draft}
-                onSent={() => {
-                  setComposing(false);
-                  refresh('邮件已入队，可在此查看发送结果。');
+                writable={canEdit}
+                onSaved={(engagement) => {
+                  updateEngagementCache(engagement, '联系资料已保存。');
                 }}
               />
             )}
-          {notice && (
-            <p role="status" className="text-xs text-status-info-fg">
-              {notice}
+
+            {tab === 'cooperation' && (
+              <CooperationSection
+                key={`coop-${creator.id}-${creator.engagement?.revision ?? 0}`}
+                creator={creator}
+                base={base}
+                writable={canEdit}
+                onSaved={(engagement) => {
+                  updateEngagementCache(engagement, '合作进展已保存。');
+                }}
+              />
+            )}
+          </div>
+        </>
+      )}
+    </section>
+  );
+}
+
+function DeleteCreatorButton({
+  base,
+  creator,
+  onDeleted,
+}: {
+  base: string;
+  creator: Creator;
+  onDeleted: () => void;
+}) {
+  const dialog = useRef<HTMLDialogElement>(null);
+  const title = useId();
+  const description = useId();
+  const remove = useMutation({
+    mutationFn: () =>
+      api(`${base}/creators/${encodeURIComponent(creator.id)}`, {
+        method: 'DELETE',
+      }),
+    onSuccess: () => {
+      dialog.current?.close();
+      onDeleted();
+    },
+  });
+  return (
+    <>
+      <Button
+        variant="ghost"
+        size="sm"
+        className="text-muted-foreground hover:text-status-danger-fg"
+        onClick={() => {
+          remove.reset();
+          dialog.current?.showModal();
+        }}
+      >
+        删除
+      </Button>
+      <dialog
+        ref={dialog}
+        aria-labelledby={title}
+        aria-describedby={description}
+        className="fixed inset-0 m-auto w-[calc(100%-2rem)] max-w-sm overscroll-contain rounded-lg border bg-card p-4 text-foreground backdrop:overflow-hidden backdrop:overscroll-contain backdrop:bg-black/50"
+        onCancel={(event) => {
+          if (remove.isPending) event.preventDefault();
+        }}
+      >
+        <h3 id={title} className="text-sm font-semibold">
+          删除创作者
+        </h3>
+        <p
+          id={description}
+          className="mt-2 break-words text-sm text-muted-foreground"
+        >
+          删除「{creator.name || creator.link}
+          」后，该创作者将从资源库移除，后续待发邮件会停止，历史邮件仍可回查。
+        </p>
+        {remove.error && (
+          <p role="alert" className="mt-2 text-xs text-status-danger-fg">
+            {remove.error.message}
+          </p>
+        )}
+        <div className="mt-4 flex justify-end gap-2">
+          <Button
+            autoFocus
+            variant="outline"
+            disabled={remove.isPending}
+            onClick={() => dialog.current?.close()}
+          >
+            取消
+          </Button>
+          <Button
+            variant="destructive"
+            disabled={remove.isPending}
+            onClick={() => remove.mutate()}
+          >
+            {remove.isPending ? '删除中…' : '确认删除'}
+          </Button>
+        </div>
+      </dialog>
+    </>
+  );
+}
+
+type TemplateListResponse = {
+  randomTemplateId: MagicTattooTemplateId;
+  templates: OutreachMailTemplate[];
+};
+
+export function TemplateLibrary({
+  base,
+  onClose,
+}: {
+  base: string;
+  onClose: () => void;
+}) {
+  const [selectedId, setSelectedId] =
+    useState<MagicTattooTemplateId>('partnership');
+  const [previewMode, setPreviewMode] = useState<'html' | 'text'>('html');
+  const templatesQuery = useQuery({
+    queryKey: ['outreach-mail-templates', base],
+    queryFn: () => api<TemplateListResponse>(`${base}/mail-templates`),
+  });
+  const list = templatesQuery.data?.templates ?? [];
+  const active = list.find((item) => item.id === selectedId) ?? list[0];
+
+  return (
+    <section
+      className="min-w-0 space-y-3 rounded-lg border bg-card p-3"
+      aria-label="邮件模板库"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h3 className="text-sm font-semibold">MagicTattoo 邀约邮件模板</h3>
+          <p className="text-xs text-muted-foreground">
+            共 4 套 HTML 品牌模板，发信时可随机抽选，也可手动指定其中一套。
+          </p>
+        </div>
+        <Button variant="ghost" size="sm" onClick={onClose}>
+          收起模板
+        </Button>
+      </div>
+      {templatesQuery.isPending && <Loading />}
+      {templatesQuery.error && (
+        <ErrorState
+          error={templatesQuery.error}
+          retry={() => void templatesQuery.refetch()}
+        />
+      )}
+      {active && (
+        <>
+          <div className="flex flex-wrap items-center gap-1.5">
+            {list.map((item) => (
+              <Button
+                key={item.id}
+                type="button"
+                size="sm"
+                variant={active.id === item.id ? 'default' : 'outline'}
+                onClick={() => setSelectedId(item.id)}
+              >
+                {item.name}
+              </Button>
+            ))}
+            <div className="ml-auto flex items-center gap-1">
+              <Button
+                type="button"
+                size="sm"
+                variant={previewMode === 'html' ? 'secondary' : 'ghost'}
+                onClick={() => setPreviewMode('html')}
+              >
+                渲染效果
+              </Button>
+              <Button
+                type="button"
+                size="sm"
+                variant={previewMode === 'text' ? 'secondary' : 'ghost'}
+                onClick={() => setPreviewMode('text')}
+              >
+                纯文本
+              </Button>
+            </div>
+          </div>
+          <div className="space-y-1 rounded-md bg-muted/40 px-3 py-2 text-xs">
+            <p className="text-muted-foreground">{active.description}</p>
+            <p className="font-medium text-foreground">
+              主题：{active.subject}
             </p>
-          )}
-          {!messages?.length && (
-            <p className="text-xs text-muted-foreground">暂无邮件记录</p>
-          )}
-          {messages?.map((mail) => (
-            <MailRecord
-              key={mail.id}
-              base={base}
-              mail={mail}
-              admin={admin && writable}
-              writable={writable}
-              currentMailbox={mailbox?.address === mail.mailbox}
-              followups={messages.filter((item) => item.parentId === mail.id)}
-              replies={
-                replies?.filter((reply) => reply.rootId === mail.id) ?? []
-              }
-              onChange={refresh}
+          </div>
+          {previewMode === 'html' ? (
+            <iframe
+              sandbox=""
+              srcDoc={active.html}
+              title={`模板预览：${active.name}`}
+              className="h-[420px] w-full rounded-md border bg-white"
             />
-          ))}
+          ) : (
+            <pre className="max-h-[420px] overflow-auto rounded-md border bg-muted/20 p-3 font-sans text-xs whitespace-pre-wrap text-foreground">
+              {active.body}
+            </pre>
+          )}
         </>
       )}
     </section>
@@ -289,177 +594,549 @@ export function CreatorDetail({
 
 function Compose({
   base,
-  id,
+  creator,
   admin,
   recipients,
+  mailboxes,
   contact,
-  draft,
+  mailboxBlock,
+  onDraftSaved,
   onSent,
 }: {
   base: string;
-  id: string;
+  creator: Creator;
   admin: boolean;
   recipients: string[];
+  mailboxes: OutreachMailboxItem[];
   contact?: string;
-  draft?: { subject: string; body: string } | null;
+  mailboxBlock?: string;
+  onDraftSaved: (record: CreatorEngagement) => void;
   onSent: () => void;
 }) {
-  const [key] = useState(() => crypto.randomUUID());
-  const [formal, setFormal] = useState(!recipients.length && !!contact);
+  const [key, setKey] = useState(() => crypto.randomUUID());
+  const [testMode, setTestMode] = useState(false);
+  const formal = !!contact && (!recipients.length || !testMode);
+  const canSend = formal || recipients.length > 0;
+  const [selectedMailbox, setSelectedMailbox] = useState('');
+  const sendableMailboxes = mailboxes.filter(
+    (item) =>
+      item.enabled &&
+      item.status === 'connected' &&
+      !item.paused &&
+      (!formal || item.dailyLimit > 0),
+  );
   const [automatic, setAutomatic] = useState(false);
+  const [scheduleMode, setScheduleMode] = useState<
+    'eastern_random' | 'immediate'
+  >('eastern_random');
+  const easternWindowSummary = OUTREACH_SEND_WINDOWS.map(
+    (item) => `${item.label} ${item.start}–${item.end}`,
+  ).join(' / ');
+  const supportsTemplates = base.toLowerCase() === '/outreach/magictattoo';
+  const [mode, setMode] = useState<'template' | 'custom'>(
+    supportsTemplates ? 'template' : 'custom',
+  );
+  const [selection, setSelection] = useState<'random' | MagicTattooTemplateId>(
+    'random',
+  );
+  const [previewMode, setPreviewMode] = useState<'html' | 'text'>('html');
+  const [manualSubject, setManualSubject] = useState(
+    creator.engagement?.draft?.subject ?? '',
+  );
+  const [manualBody, setManualBody] = useState(
+    creator.engagement?.draft?.body ?? '',
+  );
+  const [draftError, setDraftError] = useState('');
+
+  const templatesQuery = useQuery({
+    queryKey: ['outreach-mail-templates', base, creator.id, key],
+    queryFn: () =>
+      api<TemplateListResponse>(
+        `${base}/mail-templates?creatorId=${encodeURIComponent(creator.id)}&key=${encodeURIComponent(key)}`,
+      ),
+    enabled: supportsTemplates && mode === 'template',
+  });
+
+  const templateList = templatesQuery.data?.templates ?? [];
+  const effectiveTemplateId =
+    selection === 'random' ? templatesQuery.data?.randomTemplateId : selection;
+  const activeTemplate = templateList.find(
+    (item) => item.id === effectiveTemplateId,
+  );
+
+  const saveDraft = useMutation({
+    mutationFn: (input: CreatorEngagement) =>
+      api<CreatorEngagement>(`${base}/creators/${creator.id}/engagement`, {
+        method: 'PATCH',
+        body: JSON.stringify(input),
+      }),
+    onSuccess: onDraftSaved,
+  });
+
   const send = useMutation({
     mutationFn: (input: FormData) =>
       post(base + '/messages', {
+        mailbox: selectedMailbox || undefined,
         recipient: input.get('recipient'),
         subject: input.get('subject'),
         body: input.get('body'),
+        templatePool:
+          mode === 'template' && selection === 'random'
+            ? 'magictattoo'
+            : undefined,
+        templateId:
+          mode === 'template' && selection !== 'random' ? selection : undefined,
         confirmed: formal && input.get('approve') === 'on',
+        scheduleMode: formal ? scheduleMode : 'immediate',
         followupPlan:
           formal && automatic
             ? {
+                mode: 'eastern_random' as const,
                 first: input.get('first'),
                 second: input.get('second'),
-                timezone: input.get('timezone'),
-                startsAt: input.get('startsAt'),
-                endsAt: input.get('endsAt'),
                 weekdaysOnly: input.get('weekdaysOnly') === 'on',
               }
             : undefined,
         key,
-        creatorId: id,
+        creatorId: creator.id,
       }),
     onSuccess: onSent,
   });
+
+  function handleSaveDraft() {
+    const subject = (
+      mode === 'template' ? (activeTemplate?.subject ?? '') : manualSubject
+    ).trim();
+    const body = (
+      mode === 'template' ? (activeTemplate?.body ?? '') : manualBody
+    ).trim();
+    if (!subject && !body) {
+      setDraftError('请先输入主题或正文再保存草稿');
+      return;
+    }
+    const record = creator.engagement;
+    const parsed = creatorEngagementInput.safeParse({
+      revision: record?.revision ?? 0,
+      contact: record?.contact ?? null,
+      draft: { subject, body },
+      cooperation: record?.cooperation ?? null,
+    });
+    if (!parsed.success) {
+      setDraftError('主题最多 120 字，正文最多 10000 字');
+      return;
+    }
+    setDraftError('');
+    saveDraft.mutate(parsed.data);
+  }
+
+  function switchToCustomFromTemplate() {
+    if (activeTemplate) {
+      setManualSubject(activeTemplate.subject);
+      setManualBody(activeTemplate.body);
+    }
+    setMode('custom');
+  }
+
+  const readyToSend =
+    canSend &&
+    !send.isPending &&
+    (mode === 'custom' || Boolean(activeTemplate));
+
   return (
     <form
       method="post"
       aria-label="建联邮件"
-      className="space-y-2 rounded-md border p-3 text-[13px]"
+      className="space-y-3 rounded-md border bg-muted/20 p-3 text-[13px]"
       onSubmit={(event) => {
         event.preventDefault();
-        send.mutate(new FormData(event.currentTarget));
+        if (readyToSend) send.mutate(new FormData(event.currentTarget));
       }}
     >
-      {contact && recipients.length > 0 && (
-        <label className="flex items-center gap-2">
-          <input
-            type="checkbox"
-            checked={formal}
-            onChange={(event) => setFormal(event.target.checked)}
-            disabled={send.isPending}
-          />
-          发送给档案中的商务联系人
-        </label>
+      {mailboxBlock && (
+        <p
+          role="status"
+          className="rounded-md bg-status-warning-bg px-2.5 py-1.5 text-xs text-status-warning-fg"
+        >
+          暂不能发送正式邀约：{mailboxBlock}
+        </p>
       )}
-      {formal && contact ? (
-        <div className="space-y-2">
-          <p className="break-all">商务收件人 {contact}</p>
-          <input type="hidden" name="recipient" value={contact} />
-          <label className="flex items-center gap-2">
-            <input type="checkbox" name="approve" required />
-            我已核对公开商务来源、收件地址和邮件内容
+
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        {formal && contact ? (
+          <div className="text-xs">
+            <span className="text-muted-foreground">收件人：</span>
+            <span className="font-medium break-all text-foreground">
+              {contact}
+            </span>
+            <input type="hidden" name="recipient" value={contact} />
+          </div>
+        ) : recipients.length > 0 ? (
+          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+            <label
+              className="shrink-0 text-xs font-medium"
+              htmlFor="outreach-recipient"
+            >
+              测试收件人
+            </label>
+            <select
+              className="h-8 min-w-48 flex-1 rounded-md border border-input bg-card px-2.5 text-xs"
+              required
+              name="recipient"
+              id="outreach-recipient"
+              defaultValue=""
+            >
+              <option value="">请选择测试收件地址</option>
+              {recipients.map((recipient) => (
+                <option key={recipient}>{recipient}</option>
+              ))}
+            </select>
+          </div>
+        ) : null}
+
+        {contact && recipients.length > 0 && (
+          <label className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+            <input
+              type="checkbox"
+              checked={testMode}
+              onChange={(event) => setTestMode(event.target.checked)}
+              disabled={send.isPending}
+            />
+            改为发测试邮件
           </label>
+        )}
+      </div>
+
+      {sendableMailboxes.length > 0 && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <label
+            className="shrink-0 font-medium"
+            htmlFor="outreach-sender-mailbox"
+          >
+            发件邮箱
+          </label>
+          <select
+            id="outreach-sender-mailbox"
+            value={selectedMailbox}
+            onChange={(event) => setSelectedMailbox(event.target.value)}
+            disabled={send.isPending}
+            className="h-8 min-w-56 flex-1 rounded-md border border-input bg-card px-2.5 text-xs"
+          >
+            <option value="">
+              自动轮询均衡分配（推荐 · 共 {sendableMailboxes.length}{' '}
+              个可用邮箱）
+            </option>
+            {sendableMailboxes.map((item) => (
+              <option key={item.address} value={item.address}>
+                {item.address}（
+                {item.provider === 'gmail' ? 'Google' : 'Resend'} · 今日{' '}
+                {item.sentToday}/{item.dailyLimit}）
+              </option>
+            ))}
+          </select>
+        </div>
+      )}
+
+      {supportsTemplates && (
+        <div className="flex flex-wrap items-center gap-2 border-b pb-2.5">
+          <div
+            role="group"
+            aria-label="写信方式"
+            className="inline-flex rounded-md border bg-card p-0.5"
+          >
+            <button
+              type="button"
+              className={`rounded px-2.5 py-1 text-xs font-medium ${
+                mode === 'template'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+              onClick={() => setMode('template')}
+            >
+              HTML 模板（推荐）
+            </button>
+            <button
+              type="button"
+              className={`rounded px-2.5 py-1 text-xs font-medium ${
+                mode === 'custom'
+                  ? 'bg-primary text-primary-foreground'
+                  : 'text-muted-foreground hover:text-foreground'
+              }`}
+              onClick={() => setMode('custom')}
+            >
+              自定义正文
+            </button>
+          </div>
+          {mode === 'template' && activeTemplate && (
+            <Button
+              type="button"
+              size="sm"
+              variant="ghost"
+              className="ml-auto text-xs"
+              onClick={switchToCustomFromTemplate}
+            >
+              基于此模板自定义修改
+            </Button>
+          )}
+        </div>
+      )}
+
+      {mode === 'template' && supportsTemplates ? (
+        <div className="space-y-2.5">
+          {templatesQuery.isPending && <Loading />}
+          {templatesQuery.error && (
+            <p role="alert" className="text-xs text-status-danger-fg">
+              {templatesQuery.error.message}
+            </p>
+          )}
+          {!!templateList.length && activeTemplate && (
+            <>
+              <div className="flex flex-wrap items-center gap-1.5">
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={selection === 'random' ? 'default' : 'outline'}
+                  onClick={() => setSelection('random')}
+                >
+                  随机抽一套
+                </Button>
+                {templateList.map((item) => (
+                  <Button
+                    key={item.id}
+                    type="button"
+                    size="sm"
+                    variant={selection === item.id ? 'default' : 'outline'}
+                    onClick={() => setSelection(item.id)}
+                  >
+                    {item.name}
+                  </Button>
+                ))}
+                {selection === 'random' && (
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="ghost"
+                    className="text-xs"
+                    onClick={() => setKey(crypto.randomUUID())}
+                  >
+                    换一套
+                  </Button>
+                )}
+              </div>
+
+              <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border bg-card px-3 py-2 text-xs">
+                <div className="min-w-0 space-y-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <Badge variant="info">
+                      {selection === 'random'
+                        ? `随机抽中：${activeTemplate.name}`
+                        : `已选模板：${activeTemplate.name}`}
+                    </Badge>
+                    <span className="text-muted-foreground">
+                      {activeTemplate.description}
+                    </span>
+                  </div>
+                  <p className="font-medium break-all text-foreground">
+                    主题：{activeTemplate.subject}
+                  </p>
+                </div>
+                <div className="flex shrink-0 items-center gap-1">
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={previewMode === 'html' ? 'secondary' : 'ghost'}
+                    onClick={() => setPreviewMode('html')}
+                  >
+                    渲染预览
+                  </Button>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant={previewMode === 'text' ? 'secondary' : 'ghost'}
+                    onClick={() => setPreviewMode('text')}
+                  >
+                    纯文本
+                  </Button>
+                </div>
+              </div>
+
+              {previewMode === 'html' ? (
+                <iframe
+                  sandbox=""
+                  srcDoc={activeTemplate.html}
+                  title={`邮件模板预览：${activeTemplate.name}`}
+                  className="h-[380px] w-full rounded-md border bg-white"
+                />
+              ) : (
+                <pre className="max-h-[380px] overflow-auto rounded-md border bg-card p-3 font-sans text-xs whitespace-pre-wrap text-foreground">
+                  {activeTemplate.body}
+                </pre>
+              )}
+
+              <input
+                type="hidden"
+                name="subject"
+                value={activeTemplate.subject}
+              />
+              <input type="hidden" name="body" value={activeTemplate.body} />
+            </>
+          )}
         </div>
       ) : (
         <>
-          <label className="block" htmlFor="outreach-recipient">
-            受控测试地址
-          </label>
-          <select
-            className="h-8 w-full rounded-md border border-input bg-card px-2.5"
-            required
-            name="recipient"
-            id="outreach-recipient"
-            defaultValue=""
-          >
-            <option value="">请选择收件地址</option>
-            {recipients.map((recipient) => (
-              <option key={recipient}>{recipient}</option>
-            ))}
-          </select>
+          <div className="space-y-1">
+            <label
+              className="block text-xs font-medium"
+              htmlFor="outreach-subject"
+            >
+              主题
+            </label>
+            <Input
+              id="outreach-subject"
+              name="subject"
+              required
+              maxLength={120}
+              placeholder="输入邮件主题"
+              value={manualSubject}
+              onChange={(event) => setManualSubject(event.target.value)}
+            />
+          </div>
+
+          <div className="space-y-1">
+            <label
+              className="block text-xs font-medium"
+              htmlFor="outreach-body"
+            >
+              正文
+            </label>
+            <Textarea
+              id="outreach-body"
+              name="body"
+              required
+              rows={6}
+              maxLength={10000}
+              placeholder="输入邮件正文"
+              value={manualBody}
+              onChange={(event) => setManualBody(event.target.value)}
+            />
+          </div>
         </>
       )}
-      <label className="block" htmlFor="outreach-subject">
-        主题
-      </label>
-      <Input
-        id="outreach-subject"
-        name="subject"
-        required
-        maxLength={120}
-        defaultValue={draft?.subject}
-      />
-      <label className="block" htmlFor="outreach-body">
-        正文
-      </label>
-      <Textarea
-        id="outreach-body"
-        name="body"
-        required
-        maxLength={10000}
-        defaultValue={draft?.body}
-      />
+
+      {formal && contact && (
+        <div className="space-y-1.5 rounded-md border bg-card px-3 py-2">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <span className="text-xs font-medium">发送时间</span>
+            <div
+              role="group"
+              aria-label="发送时间策略"
+              className="inline-flex rounded-md border bg-muted/30 p-0.5"
+            >
+              <button
+                type="button"
+                className={`rounded px-2.5 py-1 text-xs font-medium ${
+                  scheduleMode === 'eastern_random'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+                onClick={() => setScheduleMode('eastern_random')}
+              >
+                美东时段随机发（推荐）
+              </button>
+              <button
+                type="button"
+                className={`rounded px-2.5 py-1 text-xs font-medium ${
+                  scheduleMode === 'immediate'
+                    ? 'bg-primary text-primary-foreground'
+                    : 'text-muted-foreground hover:text-foreground'
+                }`}
+                onClick={() => setScheduleMode('immediate')}
+              >
+                立即发送
+              </button>
+            </div>
+          </div>
+          <p className="text-xs text-muted-foreground">
+            {scheduleMode === 'eastern_random'
+              ? `系统将自动在 ${easternWindowSummary} 中随机选取发送时间（按美东时间 EST/EDT 换算）。`
+              : '提交后立即进入发送队列，由 Worker 尽快发出。'}
+          </p>
+        </div>
+      )}
+
       {admin && formal && contact && (
-        <fieldset className="space-y-2 rounded-md border px-2.5 pb-2.5">
-          <legend className="px-1 font-medium">自动跟进</legend>
-          <label className="flex items-center gap-2">
-            <input
-              type="checkbox"
-              checked={automatic}
-              onChange={(event) => setAutomatic(event.target.checked)}
-            />
-            为此联系人启用两次同线程跟进
-          </label>
-          {automatic && (
-            <div className="grid gap-2">
-              <p className="text-xs text-muted-foreground">
-                首封发出 3 天后跟进，首跟发出 4
-                天后再跟进。原线程收到回信后停止。
-              </p>
-              <label className="grid gap-1">
-                收件人时区（例如 America/Los_Angeles）
-                <Input
-                  name="timezone"
-                  required
-                  maxLength={80}
-                  autoCapitalize="none"
-                  spellCheck={false}
-                />
-              </label>
-              <div className="grid gap-2 sm:grid-cols-2">
-                <label className="grid min-w-0 gap-1">
-                  当地窗口开始
-                  <Input name="startsAt" type="time" required />
+        <details className="rounded-md border bg-card px-3 py-2">
+          <summary className="cursor-pointer text-xs font-medium">
+            自动跟进设置（可选）
+          </summary>
+          <div className="mt-2 space-y-2">
+            <label className="flex items-center gap-2 text-xs">
+              <input
+                type="checkbox"
+                checked={automatic}
+                onChange={(event) => setAutomatic(event.target.checked)}
+              />
+              未收到回复时自动同线程跟进两次（第 3 天 & 第 7 天）
+            </label>
+            {automatic && (
+              <div className="grid gap-2 pt-1 text-xs">
+                <p className="rounded-md bg-muted/40 px-2.5 py-1.5 text-muted-foreground">
+                  跟进发送时间同样在 {easternWindowSummary} 中随机选择。
+                </p>
+                <label className="flex items-center gap-2">
+                  <input name="weekdaysOnly" type="checkbox" />
+                  仅周一至周五跟进
                 </label>
-                <label className="grid min-w-0 gap-1">
-                  当地窗口结束
-                  <Input name="endsAt" type="time" required />
+                <label className="grid gap-1">
+                  首次跟进正文
+                  <Textarea name="first" required maxLength={10000} />
+                </label>
+                <label className="grid gap-1">
+                  最后一次跟进正文
+                  <Textarea name="second" required maxLength={10000} />
                 </label>
               </div>
-              <label className="flex items-center gap-2">
-                <input name="weekdaysOnly" type="checkbox" />
-                仅周一至周五跟进
-              </label>
-              <label className="grid gap-1">
-                首次跟进正文
-                <Textarea name="first" required maxLength={10000} />
-              </label>
-              <label className="grid gap-1">
-                最后一次跟进正文
-                <Textarea name="second" required maxLength={10000} />
-              </label>
-            </div>
-          )}
-        </fieldset>
+            )}
+          </div>
+        </details>
       )}
-      {send.error && (
+
+      {formal && contact && (
+        <label className="flex items-center gap-2 text-xs">
+          <input type="checkbox" name="approve" required />
+          我已确认收件人地址与邮件内容无误
+        </label>
+      )}
+
+      {(send.error || saveDraft.error || draftError) && (
         <p role="alert" className="text-xs text-status-danger-fg">
-          {send.error.message}
+          {send.error?.message || saveDraft.error?.message || draftError}
         </p>
       )}
-      <Button type="submit" disabled={send.isPending}>
-        {formal && contact ? '确认发送正式邀约' : '提交测试发信'}
-      </Button>
+
+      <div className="flex flex-wrap items-center gap-2">
+        <Button type="submit" size="sm" disabled={!readyToSend}>
+          {send.isPending
+            ? '发送中…'
+            : formal
+              ? scheduleMode === 'eastern_random'
+                ? '确认按美东时段随机发送'
+                : '确认立即发送正式邀约'
+              : canSend
+                ? '提交测试发信'
+                : '暂不可发送'}
+        </Button>
+        {mode === 'custom' && (
+          <Button
+            type="button"
+            size="sm"
+            variant="outline"
+            disabled={saveDraft.isPending}
+            onClick={handleSaveDraft}
+          >
+            {saveDraft.isPending ? '保存中…' : '存为草稿'}
+          </Button>
+        )}
+      </div>
     </form>
   );
 }
@@ -496,7 +1173,7 @@ function MailRecord({
       setAction(undefined);
       onChange(
         kind === 'unsubscribe'
-          ? '已登记退订，试接邮箱将停止向此地址发送。'
+          ? '已登记退订，发件池将停止向此地址发送。'
           : kind === 'retry'
             ? '已申请重试，Worker 将重新检查发送条件。'
             : kind === 'stop-followups'
@@ -518,11 +1195,7 @@ function MailRecord({
       },
     });
   }
-  const showRetry =
-    admin &&
-    currentMailbox &&
-    (mail.status === 'failed' ||
-      (mail.status === 'uncertain' && !!mail.checkedAt));
+  const showRetry = admin && currentMailbox && mail.status === 'failed';
   return (
     <article className="min-w-0 space-y-2 rounded-md border p-3 text-[13px]">
       <div className="flex flex-wrap items-center gap-2">
@@ -532,6 +1205,11 @@ function MailRecord({
         {mail.parentId && (
           <Badge variant="info">第 {mail.followupStep} 次跟进</Badge>
         )}
+        {mail.templateId && (
+          <Badge variant="info">
+            {templateNames[mail.templateId] ?? mail.templateId}
+          </Badge>
+        )}
         {mail.automaticFollowups && (
           <Badge variant={mail.followupsStoppedAt ? 'neutral' : 'info'}>
             {mail.followupsStoppedAt ? '自动跟进已停止' : '自动跟进已配置'}
@@ -539,21 +1217,16 @@ function MailRecord({
         )}
         <h4 className="min-w-0 font-medium break-all">{mail.subject}</h4>
       </div>
-      <p className="text-xs break-all text-muted-foreground">
-        {mail.recipient} · {mail.sentAt ? '发送于' : '计划发送于'}{' '}
-        {dateTime(mail.sentAt ?? mail.sendAt)}
+      <p className="text-xs break-all text-muted-foreground tabular-nums">
+        收件人：{mail.recipient} · {mail.sentAt ? '发送于' : '计划发送于'}{' '}
+        {dateTime(mail.sentAt ?? mail.sendAt)} · 发件人：{mail.mailbox}
       </p>
       {mail.error && (
         <p className="text-xs text-status-warning-fg">{mail.error}</p>
       )}
-      {mail.gmailId && (
-        <p className="text-xs break-all text-muted-foreground">
-          Gmail 邮件 {mail.gmailId} · 线程 {mail.threadId}
-        </p>
-      )}
       <details>
         <summary className="cursor-pointer text-xs text-muted-foreground">
-          邮件正文
+          查看邮件正文
         </summary>
         <p className="mt-1 whitespace-pre-wrap break-words">{mail.body}</p>
       </details>
@@ -561,7 +1234,7 @@ function MailRecord({
         <div key={reply.id} className="border-t pt-2">
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="success">已收到回复</Badge>
-            <span className="min-w-0 text-xs break-all text-muted-foreground">
+            <span className="min-w-0 text-xs break-all text-muted-foreground tabular-nums">
               {reply.sender} · {dateTime(reply.receivedAt)}
             </span>
           </div>
@@ -621,20 +1294,21 @@ function MailRecord({
       )}
       {action === 'followup' && (
         <form className="grid gap-2" onSubmit={schedule}>
-          <label className="grid gap-1">
+          <label className="grid gap-1 text-xs">
             发送时间（本地时间）
             <Input type="datetime-local" name="when" required />
           </label>
-          <label className="grid gap-1">
+          <label className="grid gap-1 text-xs">
             跟进正文
             <Textarea name="body" required maxLength={10000} />
           </label>
           <div className="flex flex-wrap gap-2">
-            <Button type="submit" disabled={operation.isPending}>
+            <Button type="submit" size="sm" disabled={operation.isPending}>
               确认安排
             </Button>
             <Button
               type="button"
+              size="sm"
               variant="ghost"
               onClick={() => setAction(undefined)}
             >
@@ -650,12 +1324,17 @@ function MailRecord({
           </p>
           <div className="flex flex-wrap gap-2">
             <Button
+              size="sm"
               disabled={operation.isPending}
               onClick={() => operation.mutate({ kind: action, body: {} })}
             >
               确认停止跟进
             </Button>
-            <Button variant="ghost" onClick={() => setAction(undefined)}>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setAction(undefined)}
+            >
               取消
             </Button>
           </div>
@@ -665,19 +1344,22 @@ function MailRecord({
         <div className="space-y-2">
           <p className="text-xs text-muted-foreground">
             {action === 'unsubscribe'
-              ? '退订适用于该邮箱发往此地址的所有建联。'
-              : mail.status === 'uncertain'
-                ? '请在 Gmail 已发送中确认邮件未发出，再授权 Worker 重试。'
-                : 'Worker 将复查权限、回复和退订后重试。'}
+              ? '退订后将停止向此地址发送所有建联邮件。'
+              : 'Worker 将复查权限、回复和退订后重试。'}
           </p>
           <div className="flex flex-wrap gap-2">
             <Button
+              size="sm"
               disabled={operation.isPending}
               onClick={() => operation.mutate({ kind: action, body: {} })}
             >
               {action === 'unsubscribe' ? '确认退订' : '确认重试'}
             </Button>
-            <Button variant="ghost" onClick={() => setAction(undefined)}>
+            <Button
+              size="sm"
+              variant="ghost"
+              onClick={() => setAction(undefined)}
+            >
               取消
             </Button>
           </div>

@@ -1,4 +1,4 @@
-import { and, asc, eq, sql } from 'drizzle-orm';
+import { and, asc, eq, isNull, sql } from 'drizzle-orm';
 import type { ContactVerification } from '@guangmo/contracts';
 import { outreach, type Database } from '@guangmo/database';
 import { z } from 'zod';
@@ -53,6 +53,7 @@ export async function reconcileContactVerification(db: Database) {
       .where(
         and(
           sql`${creators.contactVerification}->>'status' = 'pending'`,
+          isNull(creators.deletedAt),
           sql`(${creators.contactVerification}->>'nextCheckAt')::timestamptz <= now()`,
         ),
       )

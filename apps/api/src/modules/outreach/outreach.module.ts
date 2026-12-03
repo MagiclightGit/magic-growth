@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   ForbiddenException,
   Get,
   Inject,
@@ -19,8 +20,14 @@ import {
   discoveryBriefInput,
   discoveryRuleInput,
   discoveryRuleUpdate,
+  gmailMailboxCreateInput,
+  gmailMailboxReplaceInput,
+  gmailMailboxUpdateInput,
   replyCategory,
   creatorInput,
+  magicTattooTemplateId,
+  outreachBatchSendInput,
+  outreachEmail,
   outreachFollowupInput,
   outreachSendInput,
   productId,
@@ -57,9 +64,59 @@ class OutreachController {
   }
 
   @Post('mailbox/pause') @Roles('admin') pause(@Body() body: unknown) {
-    return this.mail.pause(
-      parse(z.object({ paused: z.boolean() }), body).paused,
+    const input = parse(
+      z.object({
+        paused: z.boolean(),
+        address: outreachEmail.optional(),
+      }),
+      body,
     );
+    return this.mail.pause(input.paused, input.address);
+  }
+
+  @Post('mailboxes/gmail')
+  @Roles('admin')
+  createGmailMailbox(@Body() body: unknown) {
+    return this.mail.createGmailMailbox(parse(gmailMailboxCreateInput, body));
+  }
+
+  @Patch('mailboxes/gmail/:address')
+  @Roles('admin')
+  updateGmailMailbox(@Param('address') address: string, @Body() body: unknown) {
+    return this.mail.updateGmailMailbox(
+      parse(outreachEmail, address),
+      parse(gmailMailboxUpdateInput, body),
+    );
+  }
+
+  @Post('mailboxes/gmail/:address/replace')
+  @Roles('admin')
+  replaceGmailMailbox(
+    @Param('address') address: string,
+    @Body() body: unknown,
+  ) {
+    return this.mail.replaceGmailMailbox(
+      parse(outreachEmail, address),
+      parse(gmailMailboxReplaceInput, body),
+    );
+  }
+
+  @Delete('mailboxes/gmail/:address')
+  @Roles('admin')
+  removeGmailMailbox(
+    @Param('address') address: string,
+    @Query('migrateQueued') migrateQueued?: string,
+  ) {
+    return this.mail.removeGmailMailbox(
+      parse(outreachEmail, address),
+      migrateQueued !== 'false',
+    );
+  }
+
+  @Get(':product/creators/summary') async creatorSummary(
+    @Param('product') raw: string,
+  ) {
+    return this.creators.summary(await this.require(raw));
   }
 
   @Get(':product/creators') async list(
@@ -74,6 +131,7 @@ class OutreachController {
           before: z.uuid().optional(),
           q: z.string().trim().max(160).optional(),
           contact: z.enum(['available', 'missing']).optional(),
+          outreachStatus: z.enum(['unsent', 'contacted']).optional(),
         }),
         query,
       ),
@@ -176,6 +234,20 @@ class OutreachController {
     return this.mail.list(await this.require(raw), parse(z.uuid(), id));
   }
 
+  @Delete(':product/creators/:id')
+  @Roles('admin', 'operator')
+  async deleteCreator(
+    @Param('product') raw: string,
+    @Param('id') id: string,
+    @Req() req: AuthRequest,
+  ) {
+    return this.creators.remove(
+      await this.require(raw, true),
+      parse(z.uuid(), id),
+      req.member.id,
+    );
+  }
+
   @Get(':product/today') async today(
     @Param('product') raw: string,
     @Req() req: AuthRequest,
@@ -222,13 +294,29 @@ class OutreachController {
     );
   }
 
+  @Post(':product/creators/enrich-emails')
+  @Roles('admin', 'operator')
+  async enrichEmails(@Param('product') raw: string, @Body() body: unknown) {
+    const product = await this.require(raw, true);
+    const options = parse(
+      z.object({
+        limit: z.number().int().min(1).max(30).default(15),
+        offset: z.number().int().min(0).max(5000).default(0),
+      }),
+      body ?? {},
+    );
+    return this.creators.enrichMissingEmails(product, options);
+  }
+
   @Get(':product/creators/:id/public-contacts')
   @Roles('admin', 'operator')
   async publicContacts(@Param('product') raw: string, @Param('id') id: string) {
     const product = await this.require(raw, true);
-    return this.youtube.contacts(
-      await this.creators.youtubeChannel(product, parse(z.uuid(), id)),
+    const source = await this.creators.youtubeSource(
+      product,
+      parse(z.uuid(), id),
     );
+    return this.youtube.contacts(source.channelId, source.videoId);
   }
 
   @Post(':product/creators/:id/contact-verification')
@@ -288,9 +376,10 @@ class OutreachController {
       {
         link: `https://www.youtube.com/channel/${candidate.source.channelId}`,
         name: candidate.name,
-        email: '',
+        email: candidate.contact?.email ?? '',
       },
       candidate.source,
+      candidate.contact?.source,
     );
   }
 
@@ -329,6 +418,58 @@ class OutreachController {
       req.member.id,
       parse(creatorCsv, body),
       false,
+    );
+  }
+
+  @Get(':product/mail-templates')
+  async listTemplates(@Param('product') raw: string, @Query() query: unknown) {
+    const product = await this.require(raw);
+    const { creatorId, key } = parse(
+      z.object({
+        creatorId: z.uuid().optional(),
+        key: z.uuid().optional(),
+      }),
+      query,
+    );
+    return this.mail.listTemplates(product, creatorId, key);
+  }
+
+  @Get(':product/creators/:id/mail-template')
+  @Roles('admin', 'operator')
+  async previewTemplate(
+    @Param('product') raw: string,
+    @Param('id') id: string,
+    @Query() query: unknown,
+  ) {
+    const { key, templateId } = parse(
+      z.object({
+        key: z.uuid(),
+        templateId: magicTattooTemplateId.optional(),
+      }),
+      query,
+    );
+    return this.mail.previewTemplate(
+      await this.require(raw, true),
+      parse(z.uuid(), id),
+      key,
+      templateId,
+    );
+  }
+
+  @Post(':product/messages/batch')
+  @Roles('admin', 'operator')
+  async sendBatch(
+    @Param('product') raw: string,
+    @Req() req: AuthRequest,
+    @Body() body: unknown,
+  ) {
+    const input = parse(outreachBatchSendInput, body);
+    if (input.followupPlan && req.member.role !== 'admin')
+      throw new ForbiddenException('仅管理员可以启用自动跟进');
+    return this.mail.enqueueBatch(
+      await this.require(raw, true),
+      req.member.id,
+      input,
     );
   }
 
