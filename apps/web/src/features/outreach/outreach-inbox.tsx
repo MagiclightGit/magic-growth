@@ -83,7 +83,7 @@ export function OutreachInbox({
           description={
             decisions
               ? '已接手且待分类或分类为不确定的回信会显示在这里。'
-              : 'Gmail 同步到的回信会显示在这里。'
+              : '发件池同步到的回信会显示在这里。'
           }
         />
       )}

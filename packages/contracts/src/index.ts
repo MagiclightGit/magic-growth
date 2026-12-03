@@ -301,5 +301,6 @@ export * from './research-conversations.js';
 export * from './collection.js';
 export * from './briefs.js';
 export * from './outreach.js';
+export * from './outreach-schedule.js';
 export * from './studio.js';
 export * from './feedback.js';

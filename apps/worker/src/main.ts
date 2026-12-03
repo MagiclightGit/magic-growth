@@ -52,6 +52,7 @@ const env = z
   .object({
     DATABASE_URL: z.url(),
     REDIS_URL: z.url(),
+    BETTER_AUTH_SECRET: z.string().min(32).optional(),
     OPENAI_API_KEY: z.string().optional(),
     OPENAI_BASE_URL: z.union([z.url(), z.literal('')]).optional(),
     RESEARCH_MODEL: z.string().optional(),
@@ -418,7 +419,7 @@ function pollOutreach() {
   outreachTick = reconcileOutreach(db)
     .catch((error: unknown) =>
       console.error(
-        'Gmail pilot reconciliation failed:',
+        'Resend outreach reconciliation failed:',
         error instanceof Error ? error.name : 'UnknownError',
       ),
     )

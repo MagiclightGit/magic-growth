@@ -1,36 +1,42 @@
 import {
+  BadRequestException,
   ConflictException,
   Inject,
   Injectable,
   NotFoundException,
   ServiceUnavailableException,
 } from '@nestjs/common';
+import { randomInt, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
+import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
+import { auth, encryptMailboxCredentials, outreach } from '@guangmo/database';
 import {
-  and,
-  asc,
-  desc,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  lt,
-  or,
-  sql,
-} from 'drizzle-orm';
-import { auth, outreach } from '@guangmo/database';
-import {
-  gmailPilotConfig,
+  outreachMailConfig,
+  pickRandomEasternSendTime,
+  type GmailMailboxCreateInput,
+  type GmailMailboxReplaceInput,
+  type GmailMailboxUpdateInput,
+  type MagicTattooTemplateId,
+  type OutreachBatchSendInput,
+  type OutreachBatchSendResult,
   type OutreachMailbox,
+  type OutreachMailboxItem,
+  type OutreachProvider,
   type ReplyCategory,
   type outreachFollowupInput,
   type outreachSendInput,
 } from '@guangmo/contracts';
 import type { z } from 'zod';
+import { env } from '../../config/env.js';
 import { DatabaseService } from '../../platform/database.module.js';
+import {
+  listMagicTattooTemplates,
+  pickMagicTattooTemplateId,
+  renderMagicTattooTemplate,
+} from './magictattoo-templates.js';
 
 const { creators, mailboxes, messages, replies, unsubscribes } = outreach;
-const config = gmailPilotConfig(process.env);
+const config = outreachMailConfig(process.env);
 
 @Injectable()
 export class MailService {
@@ -39,51 +45,516 @@ export class MailService {
   ) {}
 
   async mailbox(showRecipients: boolean): Promise<OutreachMailbox> {
-    const { address, recipients } = config;
-    const [row] = address
-      ? await this.database.db
-          .select()
-          .from(mailboxes)
-          .where(eq(mailboxes.address, address))
-      : [];
-    const stale =
-      row?.status === 'connected' &&
-      (!row.checkedAt || Date.now() - row.checkedAt.getTime() > 120000);
+    const {
+      addresses: resendAddresses,
+      recipients,
+      creatorDailyLimit: resendDailyLimit,
+    } = config;
+    const db = this.database.db;
+
+    const [allRows, sentRows, queuedRows] = await Promise.all([
+      db
+        .select()
+        .from(mailboxes)
+        .where(
+          resendAddresses.length
+            ? or(
+                inArray(mailboxes.address, resendAddresses),
+                eq(mailboxes.provider, 'gmail'),
+              )
+            : eq(mailboxes.provider, 'gmail'),
+        )
+        .orderBy(desc(mailboxes.enabled), asc(mailboxes.address)),
+      db
+        .select({
+          mailbox: messages.mailbox,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.creatorOutreach, true),
+            sql`coalesce(${messages.sentAt}, ${messages.attemptedAt}) >= date_trunc('day', now(), 'Asia/Shanghai')`,
+            inArray(messages.status, ['sent', 'sending', 'uncertain']),
+          ),
+        )
+        .groupBy(messages.mailbox),
+      db
+        .select({
+          mailbox: messages.mailbox,
+          count: sql<number>`count(*)::int`,
+        })
+        .from(messages)
+        .where(eq(messages.status, 'queued'))
+        .groupBy(messages.mailbox),
+    ]);
+
+    const rowByAddress = new Map(allRows.map((row) => [row.address, row]));
+    const sentMap = new Map(sentRows.map((row) => [row.mailbox, row.count]));
+    const queuedMap = new Map(
+      queuedRows.map((row) => [row.mailbox, row.count]),
+    );
+
+    const items: OutreachMailboxItem[] = [];
+    const nowMs = Date.now();
+
+    // 1. Resend addresses from env (Worker verifies RESEND_API_KEY and updates status)
+    const resendConfigured =
+      resendAddresses.length > 0 &&
+      (recipients.length > 0 || resendDailyLimit > 0);
+    for (const address of resendAddresses) {
+      const row = rowByAddress.get(address);
+      const stale =
+        row?.status === 'connected' &&
+        (!row.checkedAt || nowMs - row.checkedAt.getTime() > 120_000);
+      const status: OutreachMailboxItem['status'] = !resendConfigured
+        ? 'unconfigured'
+        : !row
+          ? 'pending'
+          : row.status === 'failed'
+            ? 'failed'
+            : row.status === 'unconfigured'
+              ? 'unconfigured'
+              : !stale && row.status === 'connected'
+                ? 'connected'
+                : 'pending';
+      items.push({
+        address,
+        provider: 'resend',
+        displayName: row?.displayName ?? '',
+        status,
+        paused: row ? row.paused : true,
+        enabled: true,
+        dailyLimit: resendDailyLimit,
+        sentToday: sentMap.get(address) ?? 0,
+        queuedCount: queuedMap.get(address) ?? 0,
+        error: row?.error ?? (stale ? 'Worker 最近未完成 Resend 检查' : null),
+        checkedAt: row?.checkedAt?.toISOString() ?? null,
+        replacedBy: null,
+        managedInDb: false,
+      });
+    }
+
+    // 2. DB-managed Gmail mailboxes
+    for (const row of allRows) {
+      if (row.provider !== 'gmail') continue;
+      const stale =
+        row.enabled &&
+        row.status === 'connected' &&
+        (!row.checkedAt || nowMs - row.checkedAt.getTime() > 180_000);
+      const status: OutreachMailboxItem['status'] = !row.credentialsEncrypted
+        ? 'unconfigured'
+        : row.status === 'failed'
+          ? 'failed'
+          : row.status === 'unconfigured'
+            ? 'unconfigured'
+            : !stale && row.status === 'connected'
+              ? 'connected'
+              : 'pending';
+      items.push({
+        address: row.address,
+        provider: 'gmail',
+        displayName: row.displayName,
+        status,
+        paused: row.paused,
+        enabled: row.enabled,
+        dailyLimit: row.dailyLimit,
+        sentToday: sentMap.get(row.address) ?? 0,
+        queuedCount: queuedMap.get(row.address) ?? 0,
+        error:
+          row.error ?? (stale ? 'Worker 最近未完成 Google 邮箱检查' : null),
+        checkedAt: row.checkedAt?.toISOString() ?? null,
+        replacedBy: row.replacedBy,
+        managedInDb: true,
+      });
+    }
+
+    const enabledItems = items.filter((item) => item.enabled);
+    const connectedItems = enabledItems.filter(
+      (item) => item.status === 'connected',
+    );
+    const sendableItems = connectedItems.filter((item) => !item.paused);
+    const failedItem = enabledItems.find((item) => item.status === 'failed');
+    const pendingItem = enabledItems.find((item) => item.status === 'pending');
+
+    const resendActive = items.some(
+      (item) =>
+        item.provider === 'resend' &&
+        item.enabled &&
+        item.status === 'connected' &&
+        !item.paused,
+    );
+    const gmailActiveLimit = sendableItems
+      .filter((item) => item.provider === 'gmail')
+      .reduce((sum, item) => sum + item.dailyLimit, 0);
+    const gmailConfiguredLimit = enabledItems
+      .filter(
+        (item) => item.provider === 'gmail' && item.status !== 'unconfigured',
+      )
+      .reduce((sum, item) => sum + item.dailyLimit, 0);
+
+    const totalActiveDailyLimit =
+      (resendActive ? resendDailyLimit : 0) + gmailActiveLimit;
+    const totalConfiguredDailyLimit =
+      (resendConfigured ? resendDailyLimit : 0) + gmailConfiguredLimit;
+
+    const summaryAddresses = (
+      sendableItems.length > 0 ? sendableItems : enabledItems
+    ).map((item) => item.address);
+
+    const status: OutreachMailbox['status'] =
+      enabledItems.length === 0 ||
+      enabledItems.every((item) => item.status === 'unconfigured')
+        ? 'unconfigured'
+        : connectedItems.length > 0
+          ? 'connected'
+          : failedItem
+            ? 'failed'
+            : pendingItem
+              ? 'pending'
+              : 'unconfigured';
+
     return {
-      address,
+      address: summaryAddresses[0] ?? null,
+      addresses: summaryAddresses,
+      creatorDailyLimit:
+        sendableItems.length > 0
+          ? totalActiveDailyLimit
+          : totalConfiguredDailyLimit,
+      resendDailyLimit,
       recipients: showRecipients ? recipients : [],
-      creatorDailyLimit: config.creatorDailyLimit,
-      paused: row?.paused ?? false,
-      status:
-        !address || (!recipients.length && !config.creatorDailyLimit)
-          ? 'unconfigured'
-          : stale
-            ? 'pending'
-            : (row?.status ?? 'pending'),
-      error: stale
-        ? 'Worker 最近未完成 Gmail 检查，请检查后台服务'
-        : (row?.error ?? null),
+      paused:
+        connectedItems.length > 0
+          ? sendableItems.length === 0
+          : enabledItems.every((item) => item.paused),
+      status,
+      error: failedItem
+        ? `${failedItem.address}：${failedItem.error ?? '连接失败'}`
+        : status === 'unconfigured'
+          ? '请配置 Resend 或添加 Google 应用专用密码发件箱'
+          : null,
+      mailboxes: items,
     };
   }
 
-  async pause(paused: boolean) {
-    const address = this.address();
-    await this.database.db
-      .insert(mailboxes)
-      .values({ address, paused })
-      .onConflictDoUpdate({ target: mailboxes.address, set: { paused } });
+  async pause(paused: boolean, address?: string) {
+    const db = this.database.db;
+    if (address) {
+      const normalized = address.trim().toLowerCase();
+      if (config.addresses.includes(normalized)) {
+        await db
+          .insert(mailboxes)
+          .values({ address: normalized, provider: 'resend', paused })
+          .onConflictDoUpdate({
+            target: mailboxes.address,
+            set: { paused, updatedAt: new Date() },
+          });
+        return this.mailbox(true);
+      }
+      const [existing] = await db
+        .select()
+        .from(mailboxes)
+        .where(
+          and(
+            eq(mailboxes.address, normalized),
+            eq(mailboxes.provider, 'gmail'),
+          ),
+        );
+      if (!existing) throw new NotFoundException('发件邮箱不存在');
+      if (!paused && !existing.enabled) {
+        throw new ConflictException(
+          '已停用的邮箱不能恢复发信，请重新启用或替换',
+        );
+      }
+      await db
+        .update(mailboxes)
+        .set({ paused, updatedAt: new Date() })
+        .where(eq(mailboxes.address, normalized));
+      return this.mailbox(true);
+    }
+
+    const state = await this.mailbox(false);
+    const targets = state.mailboxes.filter(
+      (item) => item.enabled && item.status !== 'unconfigured',
+    );
+    if (!targets.length || (!paused && state.status !== 'connected'))
+      throw new ConflictException(
+        '请先完成发件箱配置并等待至少一个邮箱连接通过',
+      );
+    for (const item of targets) {
+      await db
+        .insert(mailboxes)
+        .values({ address: item.address, provider: item.provider, paused })
+        .onConflictDoUpdate({
+          target: mailboxes.address,
+          set: { paused, updatedAt: new Date() },
+        });
+    }
     return this.mailbox(true);
   }
 
-  private address() {
-    if (
-      !config.address ||
-      (!config.recipients.length && !config.creatorDailyLimit)
-    )
-      throw new ServiceUnavailableException(
-        '请先配置 Gmail 试接邮箱和受控收件地址',
+  async createGmailMailbox(input: GmailMailboxCreateInput) {
+    if (config.addresses.includes(input.address)) {
+      throw new ConflictException(
+        '该地址已配置在 Resend 发件池中，不能重复添加',
       );
-    return config.address;
+    }
+    const encrypted = encryptMailboxCredentials(
+      {
+        appPassword: input.appPassword,
+        smtpHost: input.smtpHost,
+        smtpPort: input.smtpPort,
+        imapHost: input.imapHost,
+        imapPort: input.imapPort,
+      },
+      env.BETTER_AUTH_SECRET,
+    );
+    const now = new Date();
+    await this.database.db
+      .insert(mailboxes)
+      .values({
+        address: input.address,
+        provider: 'gmail',
+        displayName: input.displayName,
+        dailyLimit: input.dailyLimit,
+        enabled: true,
+        paused: false,
+        status: 'pending',
+        error: null,
+        replacedBy: null,
+        credentialsEncrypted: encrypted,
+        checkedAt: null,
+        updatedAt: now,
+      })
+      .onConflictDoUpdate({
+        target: mailboxes.address,
+        set: {
+          provider: 'gmail',
+          displayName: input.displayName,
+          dailyLimit: input.dailyLimit,
+          enabled: true,
+          paused: false,
+          status: 'pending',
+          error: null,
+          replacedBy: null,
+          credentialsEncrypted: encrypted,
+          checkedAt: null,
+          updatedAt: now,
+        },
+      });
+    return this.mailbox(true);
+  }
+
+  async updateGmailMailbox(address: string, input: GmailMailboxUpdateInput) {
+    const normalized = address.trim().toLowerCase();
+    const db = this.database.db;
+    const [existing] = await db
+      .select()
+      .from(mailboxes)
+      .where(
+        and(eq(mailboxes.address, normalized), eq(mailboxes.provider, 'gmail')),
+      );
+    if (!existing) throw new NotFoundException('Google 发件邮箱不存在');
+
+    const patch: Partial<typeof mailboxes.$inferInsert> = {
+      updatedAt: new Date(),
+    };
+    if (input.displayName !== undefined) patch.displayName = input.displayName;
+    if (input.dailyLimit !== undefined) patch.dailyLimit = input.dailyLimit;
+    if (input.paused !== undefined) patch.paused = input.paused;
+    if (input.enabled !== undefined) {
+      patch.enabled = input.enabled;
+      if (!input.enabled) patch.paused = true;
+    }
+    if (input.appPassword) {
+      patch.credentialsEncrypted = encryptMailboxCredentials(
+        { appPassword: input.appPassword },
+        env.BETTER_AUTH_SECRET,
+      );
+      patch.status = 'pending';
+      patch.error = null;
+      patch.checkedAt = null;
+    }
+    await db
+      .update(mailboxes)
+      .set(patch)
+      .where(eq(mailboxes.address, normalized));
+    return this.mailbox(true);
+  }
+
+  async replaceGmailMailbox(
+    oldAddressRaw: string,
+    input: GmailMailboxReplaceInput,
+  ) {
+    const oldAddress = oldAddressRaw.trim().toLowerCase();
+    const newAddress = input.newAddress.trim().toLowerCase();
+    if (oldAddress === newAddress) {
+      throw new BadRequestException(
+        '新邮箱地址不能与原邮箱相同，修改密码请使用编辑',
+      );
+    }
+    if (config.addresses.includes(newAddress)) {
+      throw new ConflictException('新地址已在 Resend 发件池中，请换一个地址');
+    }
+    const encrypted = encryptMailboxCredentials(
+      { appPassword: input.appPassword },
+      env.BETTER_AUTH_SECRET,
+    );
+    const now = new Date();
+    const migratedCount = await this.database.db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(mailboxes)
+        .where(
+          and(
+            eq(mailboxes.address, oldAddress),
+            eq(mailboxes.provider, 'gmail'),
+          ),
+        )
+        .for('update');
+      if (!existing) throw new NotFoundException('原 Google 发件邮箱不存在');
+
+      await tx
+        .update(mailboxes)
+        .set({
+          enabled: false,
+          paused: true,
+          replacedBy: newAddress,
+          credentialsEncrypted: null,
+          updatedAt: now,
+        })
+        .where(eq(mailboxes.address, oldAddress));
+
+      await tx
+        .insert(mailboxes)
+        .values({
+          address: newAddress,
+          provider: 'gmail',
+          displayName: input.displayName,
+          dailyLimit: input.dailyLimit,
+          enabled: true,
+          paused: false,
+          status: 'pending',
+          error: null,
+          replacedBy: null,
+          credentialsEncrypted: encrypted,
+          checkedAt: null,
+          updatedAt: now,
+        })
+        .onConflictDoUpdate({
+          target: mailboxes.address,
+          set: {
+            provider: 'gmail',
+            displayName: input.displayName,
+            dailyLimit: input.dailyLimit,
+            enabled: true,
+            paused: false,
+            status: 'pending',
+            error: null,
+            replacedBy: null,
+            credentialsEncrypted: encrypted,
+            checkedAt: null,
+            updatedAt: now,
+          },
+        });
+
+      if (!input.migrateQueued) return 0;
+      const migrated = await tx
+        .update(messages)
+        .set({
+          mailbox: newAddress,
+          provider: 'gmail',
+        })
+        .where(
+          and(
+            eq(messages.mailbox, oldAddress),
+            isNull(messages.parentId),
+            eq(messages.status, 'queued'),
+          ),
+        )
+        .returning({ id: messages.id });
+      return migrated.length;
+    });
+    return {
+      mailbox: await this.mailbox(true),
+      migratedCount,
+    };
+  }
+
+  async removeGmailMailbox(addressRaw: string, migrateQueued = true) {
+    const address = addressRaw.trim().toLowerCase();
+    const now = new Date();
+    const result = await this.database.db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select()
+        .from(mailboxes)
+        .where(
+          and(eq(mailboxes.address, address), eq(mailboxes.provider, 'gmail')),
+        )
+        .for('update');
+      if (!existing) throw new NotFoundException('Google 发件邮箱不存在');
+
+      let migratedCount = 0;
+      if (migrateQueued) {
+        const [fallback] = await tx
+          .select({
+            address: mailboxes.address,
+            provider: mailboxes.provider,
+          })
+          .from(mailboxes)
+          .where(
+            and(
+              eq(mailboxes.enabled, true),
+              eq(mailboxes.paused, false),
+              eq(mailboxes.status, 'connected'),
+              sql`${mailboxes.address} <> ${address}`,
+            ),
+          )
+          .limit(1);
+        if (fallback) {
+          const migrated = await tx
+            .update(messages)
+            .set({
+              mailbox: fallback.address,
+              provider: fallback.provider,
+            })
+            .where(
+              and(
+                eq(messages.mailbox, address),
+                isNull(messages.parentId),
+                eq(messages.status, 'queued'),
+              ),
+            )
+            .returning({ id: messages.id });
+          migratedCount = migrated.length;
+        }
+      }
+
+      const [hasHistory] = await tx
+        .select({ id: messages.id })
+        .from(messages)
+        .where(eq(messages.mailbox, address))
+        .limit(1);
+
+      if (hasHistory) {
+        await tx
+          .update(mailboxes)
+          .set({
+            enabled: false,
+            paused: true,
+            credentialsEncrypted: null,
+            updatedAt: now,
+          })
+          .where(eq(mailboxes.address, address));
+        return { deleted: false, migratedCount };
+      }
+      await tx.delete(mailboxes).where(eq(mailboxes.address, address));
+      return { deleted: true, migratedCount };
+    });
+    return {
+      mailbox: await this.mailbox(true),
+      ...result,
+    };
   }
 
   async list(product: string, creatorId: string) {
@@ -132,6 +603,9 @@ export class MailService {
           error,
           sendAt,
           gmailId,
+          provider,
+          resendId,
+          templateId,
           threadId,
           sentAt,
           checkedAt,
@@ -150,6 +624,9 @@ export class MailService {
           error,
           sendAt,
           gmailId,
+          provider,
+          resendId,
+          templateId,
           threadId,
           sentAt,
           checkedAt,
@@ -161,8 +638,20 @@ export class MailService {
 
   async today(product: string, actorId: string) {
     const since = sql`date_trunc('day', now(), 'Asia/Shanghai')`;
+    const hasContactExpr = sql`coalesce(nullif(${creators.engagement}->'contact'->>'email', ''), nullif(${creators.email}, '')) is not null`;
+    const contactedExpr = sql`exists (
+      select 1 from ${messages} m
+      where m.product = ${creators.product}
+        and m.creator_id = ${creators.id}
+        and m.creator_outreach = true
+        and m.parent_id is null
+    )`;
     const { rows } = await this.database.db.execute<{
       newCreators: number;
+      newCreatorsWithEmail: number;
+      dailyEmailGoal: number;
+      readyToSend: number;
+      missingEmail: number;
       sent: number;
       inbound: number;
       interested: number;
@@ -171,13 +660,17 @@ export class MailService {
       failedRuns: number;
     }>(sql`
       select
-        (select count(*)::int from ${creators} where product = ${product} and created_at >= ${since}) as "newCreators",
+        (select count(*)::int from ${creators} where product = ${product} and deleted_at is null and created_at >= ${since}) as "newCreators",
+        (select count(*)::int from ${creators} where product = ${product} and deleted_at is null and ${hasContactExpr} and created_at >= ${since}) as "newCreatorsWithEmail",
+        coalesce((select sum((settings->>'limit')::int)::int from ${outreach.discoveryRules} where product = ${product} and (settings->>'enabled')::boolean = true), 0) as "dailyEmailGoal",
+        (select count(*)::int from ${creators} where product = ${product} and deleted_at is null and ${hasContactExpr} and not (${contactedExpr})) as "readyToSend",
+        (select count(*)::int from ${creators} where product = ${product} and deleted_at is null and not (${hasContactExpr})) as "missingEmail",
         (select count(*)::int from ${messages} where product = ${product} and sent_at >= ${since}) as "sent",
         (select count(*)::int from ${replies} inner join ${messages} on ${messages.id} = ${replies.rootId}
           where ${messages.product} = ${product} and ${replies.receivedAt} >= ${since}) as "inbound",
         (select count(distinct ${messages.creatorId})::int from ${replies} inner join ${messages} on ${messages.id} = ${replies.rootId}
           where ${messages.product} = ${product} and ${replies.category} = '有意向' and ${replies.receivedAt} >= ${since}) as "interested",
-        (select count(*)::int from ${creators} where product = ${product} and engagement->'cooperation'->>'stage' = '已达成') as "agreements",
+        (select count(*)::int from ${creators} where product = ${product} and deleted_at is null and engagement->'cooperation'->>'stage' = '已达成') as "agreements",
         (select count(*)::int from ${replies} inner join ${messages} on ${messages.id} = ${replies.rootId}
           where ${messages.product} = ${product} and ${replies.ownerId} = ${actorId}
           and (${replies.category} is null or ${replies.category} = '不确定')) as "personalDecisions",
@@ -267,13 +760,71 @@ export class MailService {
     });
   }
 
+  async listTemplates(product: string, creatorId?: string, key?: string) {
+    if (product.toLowerCase() !== 'magictattoo')
+      throw new NotFoundException('当前产品没有邮件模板');
+    let name = '';
+    if (creatorId) {
+      const [creator] = await this.database.db
+        .select({ name: creators.name })
+        .from(creators)
+        .where(
+          and(
+            eq(creators.product, product),
+            eq(creators.id, creatorId),
+            isNull(creators.deletedAt),
+          ),
+        );
+      if (!creator) throw new NotFoundException('创作者记录不存在');
+      name = creator.name;
+    }
+    return {
+      randomTemplateId: key
+        ? pickMagicTattooTemplateId(key)
+        : ('partnership' as MagicTattooTemplateId),
+      templates: listMagicTattooTemplates(name),
+    };
+  }
+
+  async previewTemplate(
+    product: string,
+    creatorId: string,
+    key: string,
+    templateId?: MagicTattooTemplateId,
+  ) {
+    if (product.toLowerCase() !== 'magictattoo')
+      throw new NotFoundException('当前产品没有随机邮件模板');
+    const [creator] = await this.database.db
+      .select({ name: creators.name })
+      .from(creators)
+      .where(
+        and(
+          eq(creators.product, product),
+          eq(creators.id, creatorId),
+          isNull(creators.deletedAt),
+        ),
+      );
+    if (!creator) throw new NotFoundException('创作者记录不存在');
+    return renderMagicTattooTemplate(key, creator.name, templateId);
+  }
+
   async enqueue(
     product: string,
     actorId: string,
     input: z.infer<typeof outreachSendInput>,
   ) {
     const db = this.database.db;
-    const { confirmed, ...mail } = input;
+    const {
+      confirmed,
+      scheduleMode,
+      mailbox: preferredMailbox,
+      templatePool,
+      templateId,
+      ...mail
+    } = input;
+    const useMagicTattooTemplate = Boolean(templatePool || templateId);
+    if (useMagicTattooTemplate && product.toLowerCase() !== 'magictattoo')
+      throw new ConflictException('当前产品没有邮件模板');
     if (mail.followupPlan && !confirmed)
       throw new ConflictException('自动跟进仅用于已人工确认的正式邀约');
     return db.transaction(async (tx) => {
@@ -292,6 +843,8 @@ export class MailService {
           existing.recipient !== input.recipient ||
           existing.subject !== input.subject ||
           existing.body !== input.body ||
+          !!existing.templateId !== useMagicTattooTemplate ||
+          (templateId && existing.templateId !== templateId) ||
           !isDeepStrictEqual(
             existing.followupPlan,
             input.followupPlan ?? null,
@@ -303,28 +856,157 @@ export class MailService {
       };
       const [existing] = await tx.select().from(messages).where(condition);
       if (existing) return reuse(existing);
-      const mailbox = this.address();
+
+      // Build eligible sendable mailboxes (Resend + DB-managed Gmail)
+      const [dbMailboxes, sentTodayRows] = await Promise.all([
+        tx
+          .select()
+          .from(mailboxes)
+          .where(
+            config.addresses.length
+              ? or(
+                  inArray(mailboxes.address, config.addresses),
+                  and(
+                    eq(mailboxes.provider, 'gmail'),
+                    eq(mailboxes.enabled, true),
+                  ),
+                )
+              : and(
+                  eq(mailboxes.provider, 'gmail'),
+                  eq(mailboxes.enabled, true),
+                ),
+          ),
+        tx
+          .select({
+            mailbox: messages.mailbox,
+            count: sql<number>`count(*)::int`,
+          })
+          .from(messages)
+          .where(
+            and(
+              eq(messages.creatorOutreach, true),
+              sql`coalesce(${messages.sentAt}, ${messages.attemptedAt}) >= date_trunc('day', now(), 'Asia/Shanghai')`,
+              inArray(messages.status, [
+                'sent',
+                'sending',
+                'uncertain',
+                'queued',
+              ]),
+            ),
+          )
+          .groupBy(messages.mailbox),
+      ]);
+
+      const dbRowByAddr = new Map(dbMailboxes.map((r) => [r.address, r]));
+      const loadByAddr = new Map(
+        sentTodayRows.map((r) => [r.mailbox, r.count]),
+      );
+
+      type CandidateMailbox = {
+        address: string;
+        provider: OutreachProvider;
+        limit: number;
+      };
+      const candidates: CandidateMailbox[] = [];
+
+      if (
+        config.addresses.length &&
+        (confirmed
+          ? config.creatorDailyLimit > 0
+          : config.recipients.length > 0)
+      ) {
+        const perResendLimit = Math.max(
+          1,
+          Math.ceil(config.creatorDailyLimit / config.addresses.length),
+        );
+        for (const addr of config.addresses) {
+          const row = dbRowByAddr.get(addr);
+          if (row && row.status === 'connected' && !row.paused) {
+            candidates.push({
+              address: addr,
+              provider: 'resend',
+              limit: perResendLimit,
+            });
+          }
+        }
+      }
+
+      for (const row of dbMailboxes) {
+        if (
+          row.provider === 'gmail' &&
+          row.enabled &&
+          !row.paused &&
+          row.status === 'connected' &&
+          row.credentialsEncrypted &&
+          (confirmed ? row.dailyLimit > 0 : true)
+        ) {
+          candidates.push({
+            address: row.address,
+            provider: 'gmail',
+            limit: Math.max(1, row.dailyLimit),
+          });
+        }
+      }
+
+      if (!candidates.length) {
+        throw new ServiceUnavailableException(
+          confirmed
+            ? '当前没有已连通且未暂停的正式发件邮箱，请先在顶部发件池配置并恢复发信'
+            : '当前没有已连通且未暂停的发件邮箱可用于测试发信',
+        );
+      }
+
+      let chosen: CandidateMailbox;
+      if (preferredMailbox) {
+        const matched = candidates.find((c) => c.address === preferredMailbox);
+        if (!matched) {
+          throw new ConflictException(
+            '所选发件邮箱暂不可用，请检查连接与暂停状态或切换自动分配',
+          );
+        }
+        chosen = matched;
+      } else {
+        // Load-balance: pick lowest (todayLoad / limit) ratio, tie-breaking randomly
+        const scored = candidates.map((c) => ({
+          ...c,
+          ratio: (loadByAddr.get(c.address) ?? 0) / c.limit,
+        }));
+        const minRatio = Math.min(...scored.map((s) => s.ratio));
+        const tied = scored.filter((s) => Math.abs(s.ratio - minRatio) < 0.001);
+        chosen = tied[randomInt(tied.length)]!;
+      }
+
       if (!confirmed && !config.recipients.includes(input.recipient))
-        throw new ConflictException('收件地址未获准用于 Gmail 试接');
+        throw new ConflictException('收件地址未获准用于试发');
+
       const [creator] = await tx
         .select({
           id: creators.id,
+          name: creators.name,
           engagement: creators.engagement,
           verification: creators.contactVerification,
         })
         .from(creators)
         .where(
-          and(eq(creators.product, product), eq(creators.id, input.creatorId)),
-        );
-      if (!creator) throw new NotFoundException('创作者记录不存在');
-      if (confirmed) {
-        if (
-          !config.creatorDailyLimit ||
-          creator.engagement?.contact?.email !== mail.recipient
+          and(
+            eq(creators.product, product),
+            eq(creators.id, input.creatorId),
+            isNull(creators.deletedAt),
+          ),
         )
-          throw new ConflictException(
-            '正式邀约需要启用额度并确认档案中的商务邮箱',
-          );
+        .for('share');
+      if (!creator) throw new NotFoundException('创作者记录不存在');
+      const template = useMagicTattooTemplate
+        ? renderMagicTattooTemplate(input.key, creator.name, templateId)
+        : undefined;
+      if (
+        template &&
+        (template.subject !== mail.subject || template.body !== mail.body)
+      )
+        throw new ConflictException('模板预览已变化，请重新打开发信表单');
+      if (confirmed) {
+        if (creator.engagement?.contact?.email !== mail.recipient)
+          throw new ConflictException('正式邀约需要确认创作者档案中的商务邮箱');
         if (
           creator.verification?.email === mail.recipient &&
           (creator.verification.status === 'invalid' ||
@@ -350,13 +1032,21 @@ export class MailService {
           .limit(1);
         if (previous) throw new ConflictException('此商务邮箱已有正式邀约记录');
       }
+      const sendAt =
+        confirmed && scheduleMode === 'eastern_random'
+          ? pickRandomEasternSendTime({ from: new Date() })
+          : new Date();
       const [row] = await tx
         .insert(messages)
         .values({
           ...mail,
+          sendAt,
+          templateId: template?.templateId,
+          htmlBody: template?.html,
           product,
           actorId,
-          mailbox,
+          mailbox: chosen.address,
+          provider: chosen.provider,
           creatorOutreach: confirmed,
         })
         .onConflictDoNothing({
@@ -367,6 +1057,92 @@ export class MailService {
       const [duplicate] = await tx.select().from(messages).where(condition);
       return reuse(duplicate!);
     });
+  }
+
+  async enqueueBatch(
+    product: string,
+    actorId: string,
+    input: OutreachBatchSendInput,
+  ): Promise<OutreachBatchSendResult> {
+    const useTemplate = Boolean(input.templatePool || input.templateId);
+    if (useTemplate && product.toLowerCase() !== 'magictattoo') {
+      throw new ConflictException('当前产品没有邮件模板');
+    }
+    if (!useTemplate && (!input.subject || !input.body)) {
+      throw new BadRequestException('请选择邮件模板或填写邮件主题与正文');
+    }
+    const uniqueIds = [...new Set(input.creatorIds)];
+    const creatorRows = await this.database.db
+      .select({
+        id: creators.id,
+        name: creators.name,
+        email: creators.email,
+        engagement: creators.engagement,
+      })
+      .from(creators)
+      .where(
+        and(
+          eq(creators.product, product),
+          inArray(creators.id, uniqueIds),
+          isNull(creators.deletedAt),
+        ),
+      );
+    const byId = new Map(creatorRows.map((row) => [row.id, row]));
+
+    let queued = 0;
+    const skipped: OutreachBatchSendResult['skipped'] = [];
+    for (const creatorId of uniqueIds) {
+      const creator = byId.get(creatorId);
+      if (!creator) {
+        skipped.push({
+          creatorId,
+          name: creatorId,
+          reason: '创作者不存在或已删除',
+        });
+        continue;
+      }
+      const recipient = creator.engagement?.contact?.email;
+      if (!recipient) {
+        skipped.push({
+          creatorId,
+          name: creator.name || creatorId,
+          reason: '未确认商务邮箱',
+        });
+        continue;
+      }
+      const key = randomUUID();
+      const rendered = useTemplate
+        ? renderMagicTattooTemplate(key, creator.name, input.templateId)
+        : undefined;
+      try {
+        await this.enqueue(product, actorId, {
+          confirmed: true,
+          scheduleMode: input.scheduleMode,
+          key,
+          creatorId,
+          mailbox: input.mailbox,
+          recipient,
+          subject: rendered ? rendered.subject : input.subject!,
+          body: rendered ? rendered.body : input.body!,
+          templatePool: input.templatePool,
+          templateId: input.templateId,
+          followupPlan: input.followupPlan,
+        });
+        queued++;
+      } catch (error) {
+        const message =
+          error instanceof Error ? error.message : '加入发送队列失败';
+        if (error instanceof ServiceUnavailableException) {
+          throw error;
+        }
+        skipped.push({
+          creatorId,
+          name: creator.name || recipient,
+          reason: message,
+        });
+      }
+    }
+    return { queued, skipped };
   }
 
   async followup(
@@ -382,16 +1158,41 @@ export class MailService {
       .from(messages)
       .where(and(eq(messages.product, product), eq(messages.id, id)));
     if (!root) throw new NotFoundException('邮件记录不存在');
+    const [activeCreator] = await db
+      .select({ id: creators.id })
+      .from(creators)
+      .where(
+        and(
+          eq(creators.product, product),
+          eq(creators.id, root.creatorId),
+          isNull(creators.deletedAt),
+        ),
+      );
+    if (!activeCreator) throw new ConflictException('创作者已从资源库删除');
+    const isActiveResend =
+      root.provider === 'resend' &&
+      Boolean(root.resendId) &&
+      config.addresses.includes(root.mailbox);
+    const [activeGmailRow] =
+      root.provider === 'gmail' && root.messageId
+        ? await db
+            .select({ address: mailboxes.address })
+            .from(mailboxes)
+            .where(
+              and(
+                eq(mailboxes.address, root.mailbox),
+                eq(mailboxes.provider, 'gmail'),
+                eq(mailboxes.enabled, true),
+              ),
+            )
+            .limit(1)
+        : [];
     if (
       root.parentId ||
       root.status !== 'sent' ||
-      !root.threadId ||
-      !root.messageId ||
-      root.mailbox !== this.address()
+      (!isActiveResend && !activeGmailRow)
     )
-      throw new ConflictException(
-        '原信须已在当前试接邮箱发送，且有 Gmail 线程标识',
-      );
+      throw new ConflictException('原信须已由当前可用的发件邮箱发送');
     const target = and(
       eq(messages.parentId, id),
       eq(messages.followupStep, input.step),
@@ -430,6 +1231,7 @@ export class MailService {
         parentId: id,
         followupStep: input.step,
         mailbox: root.mailbox,
+        provider: root.provider,
         recipient: root.recipient,
         creatorOutreach: root.creatorOutreach,
         subject: root.subject,
@@ -515,29 +1317,52 @@ export class MailService {
 
   async retry(product: string, id: string) {
     const db = this.database.db;
-    const [row] = await db
-      .update(messages)
-      .set({ retryApproved: true })
-      .where(
-        and(
-          eq(messages.product, product),
-          eq(messages.id, id),
-          eq(messages.mailbox, this.address()),
-          or(
-            eq(messages.status, 'failed'),
+    const enabledGmail = await db
+      .select({ address: mailboxes.address })
+      .from(mailboxes)
+      .where(and(eq(mailboxes.provider, 'gmail'), eq(mailboxes.enabled, true)));
+    const gmailAddresses = enabledGmail.map((r) => r.address);
+    const providerMatch =
+      config.addresses.length && gmailAddresses.length
+        ? or(
             and(
-              eq(messages.status, 'uncertain'),
-              isNotNull(messages.checkedAt),
-              lt(messages.attemptedAt, new Date(Date.now() - 120000)),
+              eq(messages.provider, 'resend'),
+              inArray(messages.mailbox, config.addresses),
             ),
-          ),
-        ),
-      )
-      .returning({ id: messages.id });
+            and(
+              eq(messages.provider, 'gmail'),
+              inArray(messages.mailbox, gmailAddresses),
+            ),
+          )
+        : config.addresses.length
+          ? and(
+              eq(messages.provider, 'resend'),
+              inArray(messages.mailbox, config.addresses),
+            )
+          : gmailAddresses.length
+            ? and(
+                eq(messages.provider, 'gmail'),
+                inArray(messages.mailbox, gmailAddresses),
+              )
+            : undefined;
+    const [row] = providerMatch
+      ? await db
+          .update(messages)
+          .set({ retryApproved: true })
+          .where(
+            and(
+              eq(messages.product, product),
+              eq(messages.id, id),
+              providerMatch,
+              eq(messages.status, 'failed'),
+              sql`exists (select 1 from ${creators} where ${creators.id} = ${messages.creatorId}
+                and ${creators.product} = ${messages.product} and ${creators.deletedAt} is null)`,
+            ),
+          )
+          .returning({ id: messages.id })
+      : [];
     if (!row)
-      throw new ConflictException(
-        '当前邮件无法重试。发送结果未知时，请等待 Worker 核对 Gmail 已发送邮件',
-      );
+      throw new ConflictException('仅可重试当前发件池中已确认失败的邮件');
     return row;
   }
 }

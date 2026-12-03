@@ -1,193 +1,263 @@
-import { z } from 'zod';
+import nodemailer from 'nodemailer';
+import { ImapFlow } from 'imapflow';
+import { simpleParser } from 'mailparser';
+import type { GmailMailboxCredentials } from '@guangmo/database';
+import { replyAddress } from './resend.js';
 
-const messageHeaders = z
-  .array(z.object({ name: z.string(), value: z.string() }))
-  .default([]);
-const gmailMessage = z.object({
-  id: z.string().min(1),
-  threadId: z.string().min(1),
-  labelIds: z.array(z.string()).default([]),
-  snippet: z.string().default(''),
-  internalDate: z.coerce.number().int().nonnegative().optional(),
-  payload: z.object({ headers: messageHeaders }).optional(),
-});
-export type GmailMessage = z.infer<typeof gmailMessage>;
-
-export class GmailError extends Error {
+export class GmailTransportError extends Error {
   constructor(
-    public readonly status: number,
     message: string,
+    readonly retryable = false,
   ) {
     super(message);
+    this.name = 'GmailTransportError';
   }
 }
 
-const gmailUrl = 'https://gmail.googleapis.com/gmail/v1/users/me';
-
-export async function googleToken(
-  clientId: string,
-  clientSecret: string,
-  refreshToken: string,
-) {
-  const response = await fetch('https://oauth2.googleapis.com/token', {
-    method: 'POST',
-    body: new URLSearchParams({
-      grant_type: 'refresh_token',
-      client_id: clientId,
-      client_secret: clientSecret,
-      refresh_token: refreshToken,
-    }),
-    signal: AbortSignal.timeout(12000),
-    redirect: 'error',
-  });
-  if (!response.ok)
-    throw new GmailError(
-      response.status,
-      response.status < 500
-        ? 'Gmail 授权更新失败，请检查 OAuth 配置或重新授权'
-        : 'Google OAuth 暂不可用，后台将继续检查',
-    );
-  return z
-    .object({ access_token: z.string().min(1) })
-    .parse(await response.json()).access_token;
-}
-
-export class Gmail {
-  constructor(private readonly token: string) {}
-
-  private async request<T>(
-    path: string,
-    schema: z.ZodType<T>,
-    body?: { raw: string; threadId?: string },
+function classifyGmailError(
+  error: unknown,
+  channel: 'smtp' | 'imap',
+): GmailTransportError {
+  const raw =
+    error instanceof Error
+      ? `${error.message} ${String((error as { response?: unknown }).response ?? '')} ${String((error as { responseText?: unknown }).responseText ?? '')}`
+      : String(error);
+  if (
+    /535|534|authenticationfailed|invalid credentials|username and password not accepted|application-specific password|badcredentials|eauth/i.test(
+      raw,
+    )
   ) {
-    const response = await fetch(gmailUrl + path, {
-      headers: {
-        Authorization: `Bearer ${this.token}`,
-        ...(body ? { 'Content-Type': 'application/json' } : {}),
+    return new GmailTransportError(
+      'Google 认证失败：请确认已开启两步验证并使用正确的 16 位应用专用密码',
+      false,
+    );
+  }
+  if (channel === 'imap' && /imap|not enabled|disabled/i.test(raw)) {
+    return new GmailTransportError(
+      'IMAP 连接失败：请在 Gmail 设置中启用 IMAP 访问',
+      false,
+    );
+  }
+  if (
+    /421|450|451|452|550 5\.4\.5|daily user sending limit|rate limit/i.test(raw)
+  ) {
+    return new GmailTransportError(
+      'Google 发信频率或当日限额受限，稍后将自动重试',
+      true,
+    );
+  }
+  if (/etimedout|econnreset|econnrefused|enotfound|timeout|socket/i.test(raw)) {
+    return new GmailTransportError(
+      channel === 'smtp'
+        ? '连接 Google SMTP 服务器超时，稍后将自动重试'
+        : '连接 Google IMAP 服务器超时，稍后将自动重试',
+      true,
+    );
+  }
+  return new GmailTransportError(
+    channel === 'smtp'
+      ? 'Google SMTP 发送未完成，请检查邮箱状态与凭据'
+      : 'Google IMAP 同步未完成，请检查邮箱状态与凭据',
+    false,
+  );
+}
+
+function normalizeMessageId(raw: string | undefined | null): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (/^<[^<>\s]+@[^<>\s]+>$/.test(trimmed)) return trimmed;
+  if (/^[^<>\s]+@[^<>\s]+$/.test(trimmed)) return `<${trimmed}>`;
+  return null;
+}
+
+export type GmailReceivedReply = {
+  externalId: string;
+  sender: string;
+  references: Set<string>;
+  body: string;
+  receivedAt: Date;
+};
+
+export class GmailSmtpImapClient {
+  constructor(
+    private readonly config: {
+      address: string;
+      displayName: string;
+      credentials: GmailMailboxCredentials;
+    },
+  ) {}
+
+  private createSmtpTransport() {
+    const { address, credentials } = this.config;
+    return nodemailer.createTransport({
+      host: credentials.smtpHost,
+      port: credentials.smtpPort,
+      secure: credentials.smtpPort === 465,
+      auth: {
+        user: address,
+        pass: credentials.appPassword,
       },
-      method: body ? 'POST' : 'GET',
-      body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(12000),
-      redirect: 'error',
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
     });
-    if (!response.ok)
-      throw new GmailError(
-        response.status,
-        [401, 403].includes(response.status)
-          ? `Gmail 拒绝请求（HTTP ${response.status}），请检查授权范围及 Workspace 策略`
-          : `Gmail API 请求失败（HTTP ${response.status}）`,
-      );
-    return schema.parse(await response.json());
   }
 
-  async address() {
-    const profile = await this.request(
-      '/profile',
-      z.object({ emailAddress: z.email() }),
-    );
-    return profile.emailAddress.toLowerCase();
-  }
-
-  async thread(id: string) {
-    const thread = await this.request(
-      `/threads/${encodeURIComponent(id)}?format=full`,
-      z.object({ messages: z.array(gmailMessage) }),
-    );
-    return thread.messages;
-  }
-
-  async findSent(messageId: string) {
-    const query = new URLSearchParams({
-      q: `in:sent rfc822msgid:${messageId.slice(1, -1)}`,
-      maxResults: '2',
+  private createImapClient() {
+    const { address, credentials } = this.config;
+    return new ImapFlow({
+      host: credentials.imapHost,
+      port: credentials.imapPort,
+      secure: credentials.imapPort === 993,
+      auth: {
+        user: address,
+        pass: credentials.appPassword,
+      },
+      logger: false,
+      connectionTimeout: 10000,
+      greetingTimeout: 10000,
+      socketTimeout: 15000,
     });
-    const result = await this.request(
-      `/messages?${query}`,
-      z.object({
-        messages: z.array(z.object({ id: z.string() })).default([]),
-        nextPageToken: z.string().optional(),
-      }),
-    );
-    if (result.messages.length > 1 || result.nextPageToken)
-      throw new Error('Gmail 已发送邮件中存在多个匹配项');
-    const match = result.messages[0];
-    if (!match) return null;
-    const message = await this.request(
-      `/messages/${encodeURIComponent(match.id)}?format=metadata`,
-      gmailMessage,
-    );
-    if (
-      !message.labelIds.includes('SENT') ||
-      header(message, 'message-id') !== messageId
-    )
-      throw new Error('Gmail 已发送邮件的标识无法确认');
-    return message;
   }
 
-  send(raw: string, threadId?: string) {
-    return this.request('/messages/send', gmailMessage, { raw, threadId });
-  }
-}
-
-export function header(message: GmailMessage, name: string) {
-  return (
-    message.payload?.headers
-      .find((item) => item.name.toLowerCase() === name)
-      ?.value.trim() ?? ''
-  );
-}
-
-export function replyAddress(from: string) {
-  return (from.match(/<([^<>]+)>\s*$/)?.[1] ?? from).trim().toLowerCase();
-}
-
-export function isUnsubscribe(snippet: string) {
-  return (
-    /^(unsubscribe|stop|退订|取消订阅)[.!。！]?$/iu.test(snippet.trim()) ||
-    /^(?:please unsubscribe me|please stop (?:emailing|contacting) me)[.!]?$/iu.test(
-      snippet.trim(),
-    )
-  );
-}
-
-export function gmailRaw(
-  mail: { mailbox: string; recipient: string; subject: string; body: string },
-  messageId: string,
-  parentMessageId?: string,
-) {
-  // UTF-8 chunks keep each RFC 2047 encoded word within its 75-character limit.
-  const chunks: string[] = [];
-  let chunk = '';
-  for (const letter of mail.subject) {
-    if (Buffer.byteLength(chunk + letter) > 42) {
-      chunks.push(chunk);
-      chunk = '';
+  async verify(): Promise<void> {
+    const transport = this.createSmtpTransport();
+    try {
+      await transport.verify();
+    } catch (error) {
+      throw classifyGmailError(error, 'smtp');
+    } finally {
+      transport.close();
     }
-    chunk += letter;
+
+    const imap = this.createImapClient();
+    try {
+      await imap.connect();
+      const lock = await imap.getMailboxLock('INBOX', { readOnly: true });
+      lock.release();
+      await imap.logout();
+    } catch (error) {
+      try {
+        imap.close();
+      } catch {
+        // ignore close error
+      }
+      throw classifyGmailError(error, 'imap');
+    }
   }
-  chunks.push(chunk);
-  const subject = chunks
-    .map((word) => `=?UTF-8?B?${Buffer.from(word).toString('base64')}?=`)
-    .join('\r\n ');
-  const body =
-    Buffer.from(mail.body.replace(/\r\n?|\n/g, '\r\n'))
-      .toString('base64')
-      .match(/.{1,76}/g)
-      ?.join('\r\n') ?? '';
-  const lines = [
-    `From: ${mail.mailbox}`,
-    `To: ${mail.recipient}`,
-    `Date: ${new Date().toUTCString().replace('GMT', '+0000')}`,
-    `Subject: ${subject}`,
-    `Message-ID: ${messageId}`,
-    ...(parentMessageId
-      ? [`In-Reply-To: ${parentMessageId}`, `References: ${parentMessageId}`]
-      : []),
-    'MIME-Version: 1.0',
-    'Content-Type: text/plain; charset=UTF-8',
-    'Content-Transfer-Encoding: base64',
-    '',
-    body,
-  ];
-  return Buffer.from(lines.join('\r\n')).toString('base64url');
+
+  async send(
+    mail: {
+      id: string;
+      mailbox: string;
+      recipient: string;
+      subject: string;
+      body: string;
+      htmlBody?: string | null;
+    },
+    parentMessageId?: string,
+  ): Promise<{ messageId: string }> {
+    const transport = this.createSmtpTransport();
+    const safeName = this.config.displayName.replace(/["\r\n]/g, '').trim();
+    const from = safeName
+      ? `"${safeName}" <${this.config.address}>`
+      : this.config.address;
+    try {
+      const info = await transport.sendMail({
+        from,
+        replyTo: this.config.address,
+        to: mail.recipient,
+        subject: mail.subject,
+        text: mail.body,
+        ...(mail.htmlBody ? { html: mail.htmlBody } : {}),
+        ...(parentMessageId
+          ? {
+              inReplyTo: parentMessageId,
+              references: parentMessageId,
+            }
+          : {}),
+      });
+      const messageId =
+        normalizeMessageId(info.messageId) ??
+        `<outreach-${mail.id}@${this.config.address.split('@')[1] ?? 'mail.local'}>`;
+      return { messageId };
+    } catch (error) {
+      throw classifyGmailError(error, 'smtp');
+    } finally {
+      transport.close();
+    }
+  }
+
+  async pollReplies(since: Date): Promise<GmailReceivedReply[]> {
+    const imap = this.createImapClient();
+    const results: GmailReceivedReply[] = [];
+    try {
+      await imap.connect();
+      const lock = await imap.getMailboxLock('INBOX', { readOnly: true });
+      try {
+        const uids = await imap.search({ since }, { uid: true });
+        if (uids && uids.length > 0) {
+          const recentUids = uids.slice(-50);
+          for await (const msg of imap.fetch(
+            recentUids,
+            { uid: true, source: true, internalDate: true },
+            { uid: true },
+          )) {
+            if (!msg.source) continue;
+            const parsed = await simpleParser(msg.source);
+            const receivedAt =
+              parsed.date ??
+              (msg.internalDate instanceof Date
+                ? msg.internalDate
+                : new Date());
+            if (receivedAt.getTime() < since.getTime()) continue;
+            const rawFrom =
+              parsed.from?.value?.[0]?.address ?? parsed.from?.text ?? '';
+            const sender = replyAddress(rawFrom);
+            if (!sender || sender === this.config.address.toLowerCase())
+              continue;
+
+            const references = new Set<string>();
+            const inReplyTo = normalizeMessageId(parsed.inReplyTo);
+            if (inReplyTo) references.add(inReplyTo);
+            const refsRaw = Array.isArray(parsed.references)
+              ? parsed.references
+              : parsed.references
+                ? [parsed.references]
+                : [];
+            for (const ref of refsRaw) {
+              for (const match of ref.match(/<[^<>\s]+@[^<>\s]+>/g) ?? []) {
+                references.add(match);
+              }
+            }
+            const parsedMsgId = normalizeMessageId(parsed.messageId);
+            const externalId = parsedMsgId
+              ? `imap:${parsedMsgId}`
+              : `imap:uid:${this.config.address}:${msg.uid}`;
+            const body = (parsed.text ?? '')
+              .replaceAll('\0', '')
+              .slice(0, 4000);
+            results.push({
+              externalId,
+              sender,
+              references,
+              body,
+              receivedAt,
+            });
+          }
+        }
+      } finally {
+        lock.release();
+      }
+      await imap.logout();
+      return results;
+    } catch (error) {
+      try {
+        imap.close();
+      } catch {
+        // ignore close error
+      }
+      throw classifyGmailError(error, 'imap');
+    }
+  }
 }

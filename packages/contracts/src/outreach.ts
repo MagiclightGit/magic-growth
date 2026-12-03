@@ -82,6 +82,14 @@ export type YouTubeCandidate = {
   name: string;
   source: YouTubeSource;
   token: string;
+  email?: string | null;
+};
+export type CreatorEnrichEmailsResult = {
+  scanned: number;
+  enriched: number;
+  remaining: number;
+  nextOffset: number;
+  items: { id: string; name: string; email: string; source: string }[];
 };
 export type PublicContactSuggestion = {
   email: string;
@@ -112,7 +120,7 @@ export const discoveryRuleInput = z.object({
   name: z.string().trim().min(1).max(100),
   keyword: youtubeSearchInput,
   minSubscribers: z.number().int().min(0).max(1000000000),
-  limit: z.number().int().min(1).max(25),
+  limit: z.number().int().min(1).max(50),
   hour: z.number().int().min(0).max(23),
   minute: z.number().int().min(0).max(59),
   timezone: z
@@ -127,6 +135,7 @@ export const discoveryRuleInput = z.object({
       }
     }, '无效时区'),
   enabled: z.boolean(),
+  requireEmail: z.boolean().default(false),
 });
 export const discoveryBriefInput = z.string().trim().min(1).max(1500);
 export const discoveryProposal = z.object({
@@ -153,6 +162,7 @@ export type DiscoveryRun = {
     found: number;
     matched: number;
     added: number;
+    pagesSearched?: number;
     creatorIds: string[];
   } | null;
   error: string | null;
@@ -169,6 +179,7 @@ export const outreachFollowupPlan = z
   .object({
     first: mailBody,
     second: mailBody,
+    mode: z.enum(['eastern_random', 'custom']).default('eastern_random'),
     timezone: z
       .string()
       .trim()
@@ -181,22 +192,52 @@ export const outreachFollowupPlan = z
         } catch {
           return false;
         }
-      }, '请输入有效的 IANA 时区'),
-    startsAt: localSendTime,
-    endsAt: localSendTime,
-    weekdaysOnly: z.boolean(),
+      }, '请输入有效的 IANA 时区')
+      .optional(),
+    startsAt: localSendTime.optional(),
+    endsAt: localSendTime.optional(),
+    weekdaysOnly: z.boolean().default(false),
   })
-  .refine((plan) => plan.startsAt < plan.endsAt, {
-    message: '发送窗口的结束时间须晚于开始时间',
-    path: ['endsAt'],
-  });
+  .refine(
+    (plan) =>
+      plan.mode === 'eastern_random' ||
+      (Boolean(plan.timezone) &&
+        Boolean(plan.startsAt) &&
+        Boolean(plan.endsAt) &&
+        plan.startsAt! < plan.endsAt!),
+    {
+      message: '发送窗口的结束时间须晚于开始时间',
+      path: ['endsAt'],
+    },
+  );
 
 export type OutreachFollowupPlan = z.infer<typeof outreachFollowupPlan>;
 
+export const magicTattooTemplateIds = [
+  'partnership',
+  'sponsorship',
+  'general',
+  'paid',
+] as const;
+export const magicTattooTemplateId = z.enum(magicTattooTemplateIds);
+export type MagicTattooTemplateId = z.infer<typeof magicTattooTemplateId>;
+export type OutreachMailTemplate = {
+  id: MagicTattooTemplateId;
+  name: string;
+  description: string;
+  subject: string;
+  body: string;
+  html: string;
+};
+
 export const outreachSendInput = z.object({
   confirmed: z.boolean().default(false),
+  scheduleMode: z
+    .enum(['eastern_random', 'immediate'])
+    .default('eastern_random'),
   key: z.uuid(),
   creatorId: z.uuid(),
+  mailbox: outreachEmail.optional(),
   recipient: outreachEmail,
   subject: z
     .string()
@@ -208,8 +249,28 @@ export const outreachSendInput = z.object({
       '主题不得包含控制字符',
     ),
   body: mailBody,
+  templatePool: z.literal('magictattoo').optional(),
+  templateId: magicTattooTemplateId.optional(),
   followupPlan: outreachFollowupPlan.optional(),
 });
+export const outreachBatchSendInput = z.object({
+  creatorIds: z.array(z.uuid()).min(1, '请至少选择一位创作者').max(50),
+  confirmed: z.literal(true),
+  scheduleMode: z
+    .enum(['eastern_random', 'immediate'])
+    .default('eastern_random'),
+  mailbox: outreachEmail.optional(),
+  subject: outreachSendInput.shape.subject.optional(),
+  body: mailBody.optional(),
+  templatePool: z.literal('magictattoo').optional(),
+  templateId: magicTattooTemplateId.optional(),
+  followupPlan: outreachFollowupPlan.optional(),
+});
+export type OutreachBatchSendInput = z.infer<typeof outreachBatchSendInput>;
+export type OutreachBatchSendResult = {
+  queued: number;
+  skipped: { creatorId: string; name: string; reason: string }[];
+};
 export const outreachFollowupInput = z.object({
   step: z.union([z.literal(1), z.literal(2)]).default(1),
   body: outreachSendInput.shape.body,
@@ -289,6 +350,10 @@ export type OutreachInboxItem = {
 };
 export type OutreachToday = {
   newCreators: number;
+  newCreatorsWithEmail: number;
+  dailyEmailGoal: number;
+  readyToSend: number;
+  missingEmail: number;
   sent: number;
   inbound: number;
   interested: number;
@@ -296,6 +361,18 @@ export type OutreachToday = {
   personalDecisions: number;
   failedRuns: number;
 };
+
+export type CreatorPoolSummary = {
+  withEmail: number;
+  readyToSend: number;
+  contacted: number;
+  missingEmail: number;
+  todayWithEmail: number;
+  dailyEmailGoal: number;
+};
+
+export type CreatorOutreachState =
+  'unsent' | 'queued' | 'sending' | 'sent' | 'failed' | 'stopped' | 'uncertain';
 
 export type Creator = {
   id: string;
@@ -308,6 +385,8 @@ export type Creator = {
   engagement?: CreatorEngagement | null;
   contactVerification?: ContactVerification | null;
   hasContact?: boolean;
+  outreachState?: CreatorOutreachState;
+  deletedAt?: string | null;
 };
 export type CsvRow = {
   line: number;
@@ -324,6 +403,7 @@ export type CsvBatch = {
 };
 export type OutreachStatus =
   'queued' | 'sending' | 'sent' | 'stopped' | 'failed' | 'uncertain';
+export type OutreachProvider = 'gmail' | 'resend';
 export type OutreachMessage = {
   id: string;
   creatorId: string;
@@ -332,6 +412,9 @@ export type OutreachMessage = {
   automaticFollowups: boolean;
   followupsStoppedAt: string | null;
   mailbox: string;
+  provider: OutreachProvider;
+  resendId: string | null;
+  templateId: string | null;
   recipient: string;
   subject: string;
   body: string;
@@ -349,21 +432,102 @@ export type OutreachReply = {
   body: string;
   receivedAt: string;
 };
+export type OutreachMailboxItem = {
+  address: string;
+  provider: OutreachProvider;
+  displayName: string;
+  status: 'unconfigured' | 'pending' | 'connected' | 'failed';
+  paused: boolean;
+  enabled: boolean;
+  dailyLimit: number;
+  sentToday: number;
+  queuedCount: number;
+  error: string | null;
+  checkedAt: string | null;
+  replacedBy: string | null;
+  managedInDb: boolean;
+};
 export type OutreachMailbox = {
   address: string | null;
+  addresses: string[];
   status: 'unconfigured' | 'pending' | 'connected' | 'failed';
   paused: boolean;
   error: string | null;
   recipients: string[];
   creatorDailyLimit: number;
+  resendDailyLimit: number;
+  mailboxes: OutreachMailboxItem[];
 };
 
-export function gmailPilotConfig(env: Record<string, string | undefined>) {
-  const address = outreachEmail.safeParse(env.GMAIL_PILOT_ADDRESS?.trim());
-  const recipients = (env.GMAIL_PILOT_RECIPIENTS ?? '')
-    .split(',')
-    .map((value) => outreachEmail.safeParse(value.trim()))
-    .flatMap((result) => (result.success ? [result.data] : []));
+const gmailAppPassword = z
+  .string()
+  .transform((value) => value.replace(/\s+/g, ''))
+  .pipe(
+    z
+      .string()
+      .min(8, '应用专用密码至少 8 位（Google 为 16 位）')
+      .max(128, '应用专用密码过长')
+      .refine((value) => !value.includes('\0'), '应用专用密码含无效字符'),
+  );
+
+const mailboxDisplayName = z
+  .string()
+  .trim()
+  .max(80, '发件人显示名最多 80 字符')
+  .refine(
+    (value) => [...value].every((char) => char.charCodeAt(0) >= 32),
+    '发件人显示名不得包含控制字符',
+  )
+  .default('');
+
+export const gmailMailboxCreateInput = z.object({
+  address: outreachEmail,
+  displayName: mailboxDisplayName,
+  appPassword: gmailAppPassword,
+  dailyLimit: z.coerce.number().int().min(1).max(200).default(40),
+  smtpHost: z.string().trim().min(1).max(200).default('smtp.gmail.com'),
+  smtpPort: z.coerce.number().int().min(1).max(65535).default(465),
+  imapHost: z.string().trim().min(1).max(200).default('imap.gmail.com'),
+  imapPort: z.coerce.number().int().min(1).max(65535).default(993),
+});
+export type GmailMailboxCreateInput = z.infer<typeof gmailMailboxCreateInput>;
+
+export const gmailMailboxUpdateInput = z.object({
+  displayName: mailboxDisplayName.optional(),
+  appPassword: z
+    .union([gmailAppPassword, z.literal('')])
+    .transform((value) => (value === '' ? undefined : value))
+    .optional(),
+  dailyLimit: z.coerce.number().int().min(1).max(200).optional(),
+  paused: z.boolean().optional(),
+  enabled: z.boolean().optional(),
+});
+export type GmailMailboxUpdateInput = z.infer<typeof gmailMailboxUpdateInput>;
+
+export const gmailMailboxReplaceInput = z.object({
+  newAddress: outreachEmail,
+  displayName: mailboxDisplayName,
+  appPassword: gmailAppPassword,
+  dailyLimit: z.coerce.number().int().min(1).max(200).default(40),
+  migrateQueued: z.boolean().default(true),
+});
+export type GmailMailboxReplaceInput = z.infer<typeof gmailMailboxReplaceInput>;
+
+function emailList(value: string | undefined) {
+  return [
+    ...new Set(
+      (value ?? '')
+        .split(',')
+        .map((value) => outreachEmail.safeParse(value.trim()))
+        .flatMap((result) => (result.success ? [result.data] : [])),
+    ),
+  ];
+}
+
+export function outreachMailConfig(env: Record<string, string | undefined>) {
+  const configured = emailList(env.RESEND_OUTREACH_FROM);
+  const addresses = configured.length <= 20 ? configured.sort() : [];
+  const recipients = emailList(env.RESEND_OUTREACH_TEST_RECIPIENTS);
   return {
     creatorDailyLimit:
       z.coerce
@@ -371,10 +535,9 @@ export function gmailPilotConfig(env: Record<string, string | undefined>) {
         .int()
         .min(1)
         .max(300)
-        .safeParse(env.GMAIL_CREATOR_DAILY_LIMIT).data ?? 0,
-    address: address.success ? address.data : null,
-    recipients: [...new Set(recipients)].filter(
-      (value) => value !== address.data,
-    ),
+        .safeParse(env.RESEND_OUTREACH_DAILY_LIMIT).data ?? 0,
+    address: addresses[0] ?? null,
+    addresses,
+    recipients: recipients.filter((value) => !addresses.includes(value)),
   };
 }

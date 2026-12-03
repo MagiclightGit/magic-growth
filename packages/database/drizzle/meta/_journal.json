@@ -211,6 +211,34 @@
       "when": 1796195393150,
       "tag": "0029_volatile_secret_warriors",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1796201018640,
+      "tag": "0030_outreach_resend",
+      "breakpoints": true
+    },
+    {
+      "idx": 31,
+      "version": "7",
+      "when": 1796204561395,
+      "tag": "0031_outreach_email_templates",
+      "breakpoints": true
+    },
+    {
+      "idx": 32,
+      "version": "7",
+      "when": 1796265651745,
+      "tag": "0032_lying_iron_monger",
+      "breakpoints": true
+    },
+    {
+      "idx": 33,
+      "version": "7",
+      "when": 1796280150595,
+      "tag": "0033_quick_demogoblin",
+      "breakpoints": true
     }
   ]
 }

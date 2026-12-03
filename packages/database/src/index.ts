@@ -68,3 +68,8 @@ export {
 export { requestCollectionRun } from './collection-workflow.js';
 export { dailyBriefs } from './schema/briefs.js';
 export { generateDailyBriefs } from './brief-workflow.js';
+export {
+  encryptMailboxCredentials,
+  decryptMailboxCredentials,
+  type GmailMailboxCredentials,
+} from './mailbox-crypto.js';

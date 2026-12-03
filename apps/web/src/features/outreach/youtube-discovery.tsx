@@ -115,7 +115,7 @@ export function YouTubeDiscovery({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {search.data.map(({ name, source, token }) => (
+            {search.data.map(({ name, source, email, token }) => (
               <TableRow key={source.channelId}>
                 <TableCell className="whitespace-normal break-words">
                   <a
@@ -126,8 +126,13 @@ export function YouTubeDiscovery({
                   >
                     {name || source.channelId}
                   </a>
-                  <div className="text-xs text-muted-foreground">
-                    订阅数 {source.subscribers ?? '未知'}
+                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                    <span>订阅数 {source.subscribers ?? '未知'}</span>
+                    {email ? (
+                      <Badge variant="success">{email}</Badge>
+                    ) : (
+                      <span>未在简介发现邮箱</span>
+                    )}
                   </div>
                 </TableCell>
                 <TableCell className="whitespace-normal break-words">

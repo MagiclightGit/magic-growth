@@ -7,16 +7,20 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import type { YouTubeCandidate } from '@guangmo/contracts';
-import { discoverYouTubeContacts, searchYouTube } from '@guangmo/agent/youtube';
+import {
+  discoverYouTubeContacts,
+  pickBestPublicContact,
+  searchYouTube,
+} from '@guangmo/agent/youtube';
 import { env } from '../../config/env.js';
 
 @Injectable()
 export class YouTubeService {
-  contacts(channel: string) {
-    return discoverYouTubeContacts(
-      process.env.YOUTUBE_DATA_API_KEY,
-      channel,
-    ).catch((error: Error) => {
+  contacts(channel: string, videoId?: string) {
+    return discoverYouTubeContacts(process.env.YOUTUBE_DATA_API_KEY, channel, {
+      videoId,
+      scanExternalLinks: true,
+    }).catch((error: Error) => {
       if (
         error.message.includes('未配置') ||
         error.message.includes('请求受限')
@@ -39,13 +43,16 @@ export class YouTubeService {
         throw new ServiceUnavailableException(error.message);
       throw new BadGatewayException(error.message);
     });
-    return hits.map(({ name, source }) => {
+    return hits.map(({ name, source, publicContacts }) => {
+      const best = pickBestPublicContact(publicContacts);
+      const contact = best ? { email: best.email, source: best.source } : null;
       const payload = Buffer.from(
-        JSON.stringify({ product, actor, name, source }),
+        JSON.stringify({ product, actor, name, source, contact }),
       ).toString('base64url');
       return {
         name,
         source,
+        email: best?.email ?? null,
         token: `${payload}.${this.sign(payload).toString('base64url')}`,
       };
     });
@@ -67,6 +74,7 @@ export class YouTubeService {
     ) as Pick<YouTubeCandidate, 'name' | 'source'> & {
       product: string;
       actor: string;
+      contact?: { email: string; source: string } | null;
     };
     if (candidate.product !== product || candidate.actor !== actor)
       throw new BadRequestException('候选不属于当前产品或账号，请重新搜索');

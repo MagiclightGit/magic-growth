@@ -1,137 +1,118 @@
-import {
-  and,
-  asc,
-  eq,
-  inArray,
-  isNotNull,
-  isNull,
-  lte,
-  or,
-  sql,
-  type SQL,
-} from 'drizzle-orm';
+import { and, asc, eq, inArray, lte, or, sql, type SQL } from 'drizzle-orm';
 import {
   auth,
   canAccessProduct,
   catalog,
+  decryptMailboxCredentials,
   outreach,
   type Database,
 } from '@guangmo/database';
 import {
-  gmailPilotConfig,
+  isWithinEasternSendWindow,
+  outreachMailConfig,
+  pickRandomEasternSendTime,
   type OutreachFollowupPlan,
 } from '@guangmo/contracts';
 import {
-  Gmail,
-  GmailError,
-  gmailRaw,
-  googleToken,
-  header,
+  ResendOutreach,
+  ResendError,
   isUnsubscribe,
   replyAddress,
-  type GmailMessage,
-} from './gmail.js';
+  replyReferences,
+} from './resend.js';
+import { GmailSmtpImapClient, GmailTransportError } from './gmail.js';
 
 const { creators, mailboxes, messages, replies, unsubscribes } = outreach;
-const config = gmailPilotConfig(process.env);
+const config = outreachMailConfig(process.env);
 type Mail = typeof messages.$inferSelect;
+type MailboxRow = typeof mailboxes.$inferSelect;
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
 
 export async function reconcileOutreach(db: Database) {
-  const { address, recipients } = config;
-  if (!address) return;
+  await reconcileResendOutreach(db).catch((error: unknown) =>
+    console.error(
+      'Resend outreach reconciliation failed:',
+      error instanceof Error ? error.name : 'UnknownError',
+    ),
+  );
+  await reconcileGmailOutreach(db).catch((error: unknown) =>
+    console.error(
+      'Gmail outreach reconciliation failed:',
+      error instanceof Error ? error.name : 'UnknownError',
+    ),
+  );
+}
+
+async function reconcileResendOutreach(db: Database) {
+  const { addresses, recipients, creatorDailyLimit } = config;
+  if (!addresses.length) return;
   await db.transaction(async (lock) => {
-    // A transaction-scoped advisory lock elects one executor across Worker processes.
-    // Outbox transitions commit separately before and after the external send.
     const { rows } = await lock.execute<{ acquired: boolean }>(
-      sql`select pg_try_advisory_xact_lock(hashtextextended(${'gmail-pilot:' + address}, 0)) as acquired`,
+      sql`select pg_try_advisory_xact_lock(hashtextextended('resend-outreach', 0)) as acquired`,
     );
     if (!rows[0]?.acquired) return;
+    await db
+      .insert(mailboxes)
+      .values(
+        addresses.map((address) => ({
+          address,
+          provider: 'resend' as const,
+          paused: true,
+        })),
+      )
+      .onConflictDoNothing();
 
-    const updateMailbox = async (
+    const updateMailbox = (
       status: typeof mailboxes.$inferSelect.status,
       error: string | null,
-    ) => {
-      const state = { status, error, checkedAt: new Date() };
-      await db
-        .insert(mailboxes)
-        .values({ address, ...state })
-        .onConflictDoUpdate({ target: mailboxes.address, set: state });
-    };
-    const {
-      GMAIL_PILOT_CLIENT_ID,
-      GMAIL_PILOT_CLIENT_SECRET,
-      GMAIL_PILOT_REFRESH_TOKEN,
-    } = process.env;
-    if (
-      (!recipients.length && !config.creatorDailyLimit) ||
-      !GMAIL_PILOT_CLIENT_ID ||
-      !GMAIL_PILOT_CLIENT_SECRET ||
-      !GMAIL_PILOT_REFRESH_TOKEN
-    ) {
+    ) =>
+      db
+        .update(mailboxes)
+        .set({ status, error, checkedAt: new Date() })
+        .where(inArray(mailboxes.address, addresses));
+
+    const key = process.env.RESEND_API_KEY?.trim();
+    if (!key || (!recipients.length && !creatorDailyLimit)) {
       await updateMailbox(
         'unconfigured',
-        '请联系管理员配置受控收件地址及 Gmail OAuth 授权',
+        '请配置 Resend API 密钥、发件地址及试发地址或正式额度',
       );
       return;
     }
+    const resend = new ResendOutreach(key);
     try {
-      const gmail = new Gmail(
-        await googleToken(
-          GMAIL_PILOT_CLIENT_ID,
-          GMAIL_PILOT_CLIENT_SECRET,
-          GMAIL_PILOT_REFRESH_TOKEN,
-        ),
-      );
-      if ((await gmail.address()) !== address) {
-        await updateMailbox(
-          'failed',
-          'Gmail 授权账号与试接邮箱地址不一致，请重新授权',
-        );
-        return;
-      }
-      await updateMailbox('connected', null);
-      // A crashed process may have left a committed send intent without a Gmail response.
-      await db.transaction(async (tx) => {
-        await tx
-          .select({ address: mailboxes.address })
-          .from(mailboxes)
-          .where(eq(mailboxes.address, address))
-          .for('update');
-        await tx
-          .update(messages)
-          .set({
-            status: 'uncertain',
-            error: '发送结果未知，等待核对 Gmail 已发送邮件',
-          })
-          .where(
-            and(eq(messages.mailbox, address), eq(messages.status, 'sending')),
-          );
-      });
-      await reconcileUnknown(db, gmail, address);
-      await pollReplies(db, gmail, address);
-      const [mailbox] = await db
+      const pool = await db
         .select()
         .from(mailboxes)
-        .where(eq(mailboxes.address, address));
-      if (mailbox?.paused) return;
+        .where(inArray(mailboxes.address, addresses));
+      if (!(await resend.verifyDomains(addresses))) {
+        await updateMailbox('unconfigured', '请在 Resend 验证发件域并启用收信');
+        return;
+      }
+      await db
+        .update(messages)
+        .set({ status: 'uncertain', error: unknownSend, retryApproved: false })
+        .where(
+          and(eq(messages.provider, 'resend'), eq(messages.status, 'sending')),
+        );
+      await pollReplies(db, resend, pool);
+      await updateMailbox('connected', null);
+      const available = pool
+        .filter((mailbox) => !mailbox.paused)
+        .map(({ address }) => address);
+      if (!available.length) return;
       const [job] = await db
         .select()
         .from(messages)
         .where(
           and(
-            eq(messages.mailbox, address),
+            eq(messages.provider, 'resend'),
+            inArray(messages.mailbox, available),
             lte(messages.sendAt, new Date()),
             or(
               eq(messages.status, 'queued'),
               and(
-                or(
-                  eq(messages.status, 'failed'),
-                  and(
-                    eq(messages.status, 'uncertain'),
-                    isNotNull(messages.checkedAt),
-                  ),
-                ),
+                eq(messages.status, 'failed'),
                 eq(messages.retryApproved, true),
               ),
             ),
@@ -139,51 +120,56 @@ export async function reconcileOutreach(db: Database) {
         )
         .orderBy(asc(messages.sendAt), asc(messages.id))
         .limit(1);
-      if (job) await dispatch(db, gmail, job);
+      if (job) await dispatch(db, resend, job);
     } catch (error) {
       await updateMailbox(
         'failed',
-        error instanceof GmailError
+        error instanceof ResendError
           ? error.message
-          : 'Gmail 同步未完成，后台将继续检查。持续失败时请检查网络及 Worker',
+          : 'Resend 同步未完成，后台将继续检查',
       );
     }
   });
 }
 
-function messageIdFor(job: Mail) {
-  return `<${job.id}@${job.mailbox.split('@')[1]}>`;
+const unknownSend = '发送结果未知，请在 Resend 核对。系统已暂停重发此邮件';
+
+function hasCustomWindow(plan: OutreachFollowupPlan): boolean {
+  return (
+    plan.mode !== 'eastern_random' &&
+    Boolean(plan.timezone) &&
+    Boolean(plan.startsAt) &&
+    Boolean(plan.endsAt)
+  );
 }
 
 function nextSendWindow(plan: OutreachFollowupPlan, since: SQL, days = 0) {
   return sql`(
-    select min(greatest(candidate.day + ${plan.startsAt}::time, anchor.local_time))
-      at time zone ${plan.timezone}
-    from (select timezone(${plan.timezone}, (${since})::timestamptz)
+    select min(greatest(candidate.day + ${plan.startsAt!}::time, anchor.local_time))
+      at time zone ${plan.timezone!}
+    from (select timezone(${plan.timezone!}, (${since})::timestamptz)
         + make_interval(days => ${days}) as local_time) anchor
     cross join lateral (
       select anchor.local_time::date + day_offset as day
       from generate_series(0, 7) day_offset
     ) candidate
-    where anchor.local_time < candidate.day + ${plan.endsAt}::time
+    where anchor.local_time < candidate.day + ${plan.endsAt!}::time
       and (not ${plan.weekdaysOnly}::boolean or extract(isodow from candidate.day) <= 5)
   )`;
 }
 
-async function recordSent(db: Transaction, job: Mail, result: GmailMessage) {
-  const messageId = header(result, 'message-id');
-  const sentAt = result.internalDate
-    ? new Date(result.internalDate)
-    : new Date();
+async function recordSent(
+  db: Transaction,
+  job: Mail,
+  meta: { resendId?: string; messageId?: string },
+) {
+  const sentAt = new Date();
   const [sent] = await db
     .update(messages)
     .set({
       status: 'sent',
-      gmailId: result.id,
-      threadId: result.threadId,
-      messageId: /^<[^<>\s]+@[^<>\s]+>$/.test(messageId)
-        ? messageId
-        : messageIdFor(job),
+      ...(meta.resendId ? { resendId: meta.resendId } : {}),
+      ...(meta.messageId ? { messageId: meta.messageId } : {}),
       sentAt,
       error: null,
       retryApproved: false,
@@ -210,6 +196,7 @@ async function recordSent(db: Transaction, job: Mail, result: GmailMessage) {
     .limit(1);
   if (reply) return;
   const followupStep = job.parentId ? 2 : 1;
+  const days = followupStep === 1 ? 3 : 4;
   await db
     .insert(messages)
     .values({
@@ -219,154 +206,133 @@ async function recordSent(db: Transaction, job: Mail, result: GmailMessage) {
       parentId: root.id,
       followupStep,
       mailbox: root.mailbox,
+      provider: root.provider,
       recipient: root.recipient,
       creatorOutreach: true,
       subject: root.subject,
       body: followupStep === 1 ? plan.first : plan.second,
-      sendAt: nextSendWindow(
-        plan,
-        sql`${sentAt.toISOString()}`,
-        followupStep === 1 ? 3 : 4,
-      ),
+      sendAt: hasCustomWindow(plan)
+        ? nextSendWindow(plan, sql`${sentAt.toISOString()}`, days)
+        : pickRandomEasternSendTime({
+            from: sentAt,
+            minDaysOffset: days,
+            weekdaysOnly: plan.weekdaysOnly,
+          }),
     })
     .onConflictDoNothing({
       target: [messages.parentId, messages.followupStep],
     });
 }
 
-function recordRecoveredSend(db: Database, job: Mail, result: GmailMessage) {
-  return db.transaction(async (tx) => {
-    await tx
-      .select({ address: mailboxes.address })
-      .from(mailboxes)
-      .where(eq(mailboxes.address, job.mailbox))
-      .for('update');
-    await recordSent(tx, job, result);
-  });
-}
-
-async function reconcileUnknown(db: Database, gmail: Gmail, address: string) {
-  const pending = await db
-    .select()
-    .from(messages)
-    .where(
-      and(
-        eq(messages.mailbox, address),
-        eq(messages.status, 'uncertain'),
-        or(
-          isNull(messages.checkedAt),
-          lte(messages.checkedAt, new Date(Date.now() - 60000)),
-        ),
-      ),
-    )
-    .orderBy(
-      sql`${messages.checkedAt} asc nulls first`,
-      asc(messages.attemptedAt),
-    )
-    .limit(4);
-  for (const job of pending) {
-    const match = await gmail.findSent(messageIdFor(job));
-    if (match) {
-      await recordRecoveredSend(db, job, match);
-      continue;
-    }
-    const checkedAt = new Date();
-    const settled =
-      checkedAt.getTime() - (job.attemptedAt?.getTime() ?? Date.now()) >=
-      120000;
+async function loadMessageId(db: Database, resend: ResendOutreach, mail: Mail) {
+  if (mail.messageId) return mail.messageId;
+  if (!mail.resendId) return null;
+  const messageId = await resend.messageId(mail.resendId);
+  if (messageId)
     await db
       .update(messages)
-      .set({
-        checkedAt,
-        error: settled
-          ? 'Gmail 已发送邮件中未找到。管理员核对邮箱后可确认重试'
-          : '等待 Gmail 发送记录可查询，后台会继续核对',
-      })
-      .where(eq(messages.id, job.id));
-  }
+      .set({ messageId })
+      .where(eq(messages.id, mail.id));
+  return messageId;
 }
 
-async function pollReplies(db: Database, gmail: Gmail, address: string) {
-  const roots = await db
-    .select()
-    .from(messages)
-    .where(
-      and(
-        eq(messages.mailbox, address),
-        isNull(messages.parentId),
-        isNotNull(messages.threadId),
-        or(
-          isNull(messages.syncedAt),
-          lte(messages.syncedAt, new Date(Date.now() - 30000)),
-        ),
+async function pollReplies(
+  db: Database,
+  resend: ResendOutreach,
+  pool: (typeof mailboxes.$inferSelect)[],
+) {
+  const now = new Date();
+  const addresses = pool.map(({ address }) => address);
+  const start = new Date(
+    Math.min(
+      ...pool.map(
+        (mailbox) =>
+          (mailbox.receivedThrough?.getTime() ?? now.getTime()) - 5 * 60_000,
       ),
-    )
-    .orderBy(sql`${messages.syncedAt} asc nulls first`, asc(messages.createdAt))
-    .limit(6);
-  for (const root of roots) {
-    try {
-      await syncThread(db, gmail, root);
-    } catch (error) {
-      // A missing thread should neither starve the other threads nor clear prior replies.
-      if (!(error instanceof GmailError) || error.status !== 404) throw error;
-      await db
-        .update(messages)
-        .set({
-          syncedAt: new Date(),
-          error: 'Gmail 线程不可访问，请检查邮箱中的原信',
-        })
-        .where(eq(messages.id, root.id));
-    }
-  }
-}
-
-async function syncThread(db: Database, gmail: Gmail, root: Mail) {
-  const thread = await gmail.thread(root.threadId!);
-  const original = thread.find((message) => message.id === root.gmailId);
-  if (!original) throw new GmailError(404, 'Gmail 线程中找不到原信');
-  const candidates = thread
-    .slice(thread.indexOf(original) + 1)
-    .filter(
-      (message) =>
-        !message.labelIds.includes('SENT') &&
-        !message.labelIds.includes('DRAFT') &&
-        replyAddress(header(message, 'from')) === root.recipient,
-    );
-  const received = candidates.map((message) => ({
-    rootId: root.id,
-    gmailId: message.id,
-    sender: root.recipient,
-    body: message.snippet,
-    receivedAt: new Date(message.internalDate ?? Date.now()),
-  }));
-  await db.transaction(async (tx) => {
-    if (received.length) {
-      await tx.insert(replies).values(received).onConflictDoNothing();
-      await tx
-        .update(messages)
-        .set({
-          status: 'stopped',
-          error: '原线程已收到回复',
-          retryApproved: false,
-        })
+    ),
+  );
+  let after: string | undefined;
+  while (true) {
+    const page = await resend.listReceived(addresses, start, now, after);
+    for (const received of page.data) {
+      const sender = replyAddress(received.from);
+      const deliveredTo = received.to
+        .map(replyAddress)
+        .filter((address) => addresses.includes(address));
+      if (!deliveredTo.length) continue;
+      const [existing] = await db
+        .select({ id: replies.id })
+        .from(replies)
+        .where(eq(replies.externalId, 'resend:' + received.id))
+        .limit(1);
+      if (existing) continue;
+      const candidates = await db
+        .select()
+        .from(messages)
         .where(
           and(
-            eq(messages.parentId, root.id),
-            inArray(messages.status, ['queued', 'failed']),
+            eq(messages.provider, 'resend'),
+            eq(messages.recipient, sender),
+            inArray(messages.mailbox, deliveredTo),
+            eq(messages.status, 'sent'),
+            lte(messages.sentAt, received.created_at),
           ),
         );
+      if (!candidates.length) continue;
+      const full = await resend.readReceived(received.id);
+      const references = replyReferences(full.headers);
+      if (!references.size) continue;
+      const roots = new Map<string, string>();
+      for (const mail of candidates) {
+        const messageId = await loadMessageId(db, resend, mail);
+        if (!messageId) throw new Error('Resend 邮件标识暂未就绪');
+        if (references.has(messageId))
+          roots.set(mail.parentId ?? mail.id, mail.mailbox);
+      }
+      if (!roots.size) continue;
+      const body = (full.text ?? '').replaceAll('\0', '').slice(0, 4000);
+      await db.transaction(async (tx) => {
+        for (const [rootId, mailbox] of roots) {
+          await tx
+            .insert(replies)
+            .values({
+              rootId,
+              externalId: 'resend:' + received.id,
+              sender,
+              body,
+              receivedAt: received.created_at,
+            })
+            .onConflictDoNothing();
+          await tx
+            .update(messages)
+            .set({
+              status: 'stopped',
+              error: '原线程已收到回复',
+              retryApproved: false,
+            })
+            .where(
+              and(
+                eq(messages.parentId, rootId),
+                inArray(messages.status, ['queued', 'failed']),
+              ),
+            );
+          if (isUnsubscribe(body))
+            await tx
+              .insert(unsubscribes)
+              .values({ mailbox, recipient: sender })
+              .onConflictDoNothing();
+        }
+      });
     }
-    if (received.some((message) => isUnsubscribe(message.body)))
-      await tx
-        .insert(unsubscribes)
-        .values({ mailbox: root.mailbox, recipient: root.recipient })
-        .onConflictDoNothing();
-    await tx
-      .update(messages)
-      .set({ syncedAt: new Date(), error: null })
-      .where(eq(messages.id, root.id));
-  });
-  return original;
+    if (!page.has_more) break;
+    const next = page.data.at(-1)?.id;
+    if (!next || next === after) throw new Error('Resend 收信分页异常');
+    after = next;
+  }
+  await db
+    .update(mailboxes)
+    .set({ receivedThrough: now })
+    .where(inArray(mailboxes.address, addresses));
 }
 
 export async function hasWriteAccess(
@@ -388,41 +354,35 @@ export async function hasWriteAccess(
   return canAccessProduct(tx, actorId, product, true);
 }
 
-async function dispatch(db: Database, gmail: Gmail, job: Mail) {
-  if (job.status === 'uncertain') {
-    const match = await gmail.findSent(messageIdFor(job));
-    if (match) {
-      await recordRecoveredSend(db, job, match);
-      return;
-    }
-  }
+async function dispatch(db: Database, resend: ResendOutreach, job: Mail) {
   const isRecipientAllowed = job.creatorOutreach
     ? config.creatorDailyLimit > 0
     : config.recipients.includes(job.recipient);
-  let parent: Mail | undefined;
-  let parentMessageId: string | undefined;
-  if (isRecipientAllowed) {
-    // Poll every tracked thread for this recipient immediately before a potential send.
-    const roots = await db
-      .select()
-      .from(messages)
-      .where(
-        and(
-          eq(messages.mailbox, job.mailbox),
-          eq(messages.recipient, job.recipient),
-          isNull(messages.parentId),
-          isNotNull(messages.threadId),
-        ),
-      );
-    for (const root of roots) {
-      if (root.id === job.parentId) parent = root;
-      try {
-        const original = await syncThread(db, gmail, root);
-        if (root.id === job.parentId)
-          parentMessageId = header(original, 'message-id');
-      } catch (error) {
-        if (!(error instanceof GmailError) || error.status !== 404) throw error;
-      }
+  const [parent] = job.parentId
+    ? await db
+        .select()
+        .from(messages)
+        .where(
+          and(
+            eq(messages.id, job.parentId),
+            eq(messages.provider, 'resend'),
+            eq(messages.mailbox, job.mailbox),
+            eq(messages.status, 'sent'),
+          ),
+        )
+    : [];
+  let parentMessageId: string | null = null;
+  if (parent) {
+    parentMessageId = await loadMessageId(db, resend, parent);
+    if (!parentMessageId) {
+      await db
+        .update(messages)
+        .set({
+          sendAt: new Date(Date.now() + 60000),
+          error: '等待 Resend 原信邮件标识',
+        })
+        .where(eq(messages.id, job.id));
+      return;
     }
   }
 
@@ -456,29 +416,32 @@ async function dispatch(db: Database, gmail: Gmail, job: Mail) {
         .update(messages)
         .set({ status, error, retryApproved: false })
         .where(eq(messages.id, job.id));
+    const [creator] = await tx
+      .select({
+        deletedAt: creators.deletedAt,
+        engagement: creators.engagement,
+        verification: creators.contactVerification,
+      })
+      .from(creators)
+      .where(
+        and(eq(creators.id, job.creatorId), eq(creators.product, job.product)),
+      )
+      .for('share');
+    if (!creator || creator.deletedAt) {
+      await update('stopped', '创作者已从资源库删除');
+      return;
+    }
     if (job.parentId) {
       const [root] = await tx
         .select({ stoppedAt: messages.followupsStoppedAt })
         .from(messages)
         .where(eq(messages.id, job.parentId));
       if (root?.stoppedAt) {
-        if (job.status === 'uncertain') {
-          await tx
-            .update(messages)
-            .set({
-              status: 'uncertain',
-              error: '自动跟进已停止，正在核对之前的发送结果',
-              attemptedAt: job.attemptedAt,
-              checkedAt: job.checkedAt,
-            })
-            .where(eq(messages.id, job.id));
-        } else {
-          await update('stopped', '管理员已停止自动跟进');
-        }
+        await update('stopped', '管理员已停止自动跟进');
         return;
       }
     }
-    if (mailbox?.paused) {
+    if (!mailbox || mailbox.paused) {
       await tx
         .update(messages)
         .set({
@@ -504,33 +467,14 @@ async function dispatch(db: Database, gmail: Gmail, job: Mail) {
     const [optOut] = await tx
       .select()
       .from(unsubscribes)
-      .where(
-        and(
-          job.creatorOutreach
-            ? undefined
-            : eq(unsubscribes.mailbox, job.mailbox),
-          eq(unsubscribes.recipient, job.recipient),
-        ),
-      );
+      .where(eq(unsubscribes.recipient, job.recipient))
+      .limit(1);
     if (optOut) {
-      await update('stopped', '此联系人已在试接邮箱退订');
+      await update('stopped', '此联系人已退订');
       return;
     }
     if (job.creatorOutreach) {
-      const [creator] = await tx
-        .select({
-          engagement: creators.engagement,
-          verification: creators.contactVerification,
-        })
-        .from(creators)
-        .where(
-          and(
-            eq(creators.id, job.creatorId),
-            eq(creators.product, job.product),
-          ),
-        )
-        .for('update');
-      if (creator?.engagement?.contact?.email !== job.recipient) {
+      if (creator.engagement?.contact?.email !== job.recipient) {
         await update('stopped', '商务邮箱已变更，请核对创作者档案');
         return;
       }
@@ -547,7 +491,7 @@ async function dispatch(db: Database, gmail: Gmail, job: Mail) {
         .from(messages)
         .where(
           and(
-            eq(messages.mailbox, job.mailbox),
+            eq(messages.provider, 'resend'),
             sql`${messages.id} <> ${job.id}`,
             eq(messages.creatorOutreach, true),
             sql`coalesce(${messages.sentAt}, ${messages.attemptedAt}) >= date_trunc('day', now(), 'Asia/Shanghai')`,
@@ -559,11 +503,14 @@ async function dispatch(db: Database, gmail: Gmail, job: Mail) {
           .update(messages)
           .set({
             status: job.status,
-            error: '已达到当日发信额度，已顺延',
+            error: '已达到当日发信额度，已顺延至美东次日随机时段',
             retryApproved: job.retryApproved,
             attemptedAt: job.attemptedAt,
             checkedAt: job.checkedAt,
-            sendAt: sql`date_trunc('day', now(), 'Asia/Shanghai') + interval '24 hours'`,
+            sendAt: pickRandomEasternSendTime({
+              from: new Date(),
+              minDaysOffset: 1,
+            }),
           })
           .where(eq(messages.id, job.id));
         return;
@@ -584,59 +531,534 @@ async function dispatch(db: Database, gmail: Gmail, job: Mail) {
         !parentMessageId ||
         !/^<[^<>\s]+@[^<>\s]+>$/.test(parentMessageId)
       ) {
-        await update(
-          'failed',
-          '无法确认原信的 Gmail 线程或 Message-ID，请检查邮箱后重试',
-        );
+        await update('failed', '无法确认 Resend 原信的邮件标识');
         return;
       }
     }
     const plan = parent?.followupPlan;
     if (plan) {
-      const next = nextSendWindow(plan, sql`statement_timestamp()`);
-      const {
-        rows: [window],
-      } = await tx.execute<{ blocked: boolean }>(sql`
-        select ${next} > statement_timestamp() as blocked
-      `);
-      if (!window) throw new Error('无法计算跟进发送窗口');
-      if (window.blocked) {
-        await tx
-          .update(messages)
-          .set({
-            status: job.status,
-            retryApproved: job.retryApproved,
-            attemptedAt: job.attemptedAt,
-            checkedAt: job.checkedAt,
-            sendAt: next,
-            error: '已顺延至收件人发送窗口',
-          })
-          .where(eq(messages.id, job.id));
-        return;
+      if (hasCustomWindow(plan)) {
+        const next = nextSendWindow(plan, sql`statement_timestamp()`);
+        const {
+          rows: [window],
+        } = await tx.execute<{ blocked: boolean }>(sql`
+          select ${next} > statement_timestamp() as blocked
+        `);
+        if (!window) throw new Error('无法计算跟进发送窗口');
+        if (window.blocked) {
+          await tx
+            .update(messages)
+            .set({
+              status: job.status,
+              retryApproved: job.retryApproved,
+              attemptedAt: job.attemptedAt,
+              checkedAt: job.checkedAt,
+              sendAt: next,
+              error: '已顺延至收件人发送窗口',
+            })
+            .where(eq(messages.id, job.id));
+          return;
+        }
+      } else {
+        const now = new Date();
+        if (!isWithinEasternSendWindow(now, plan.weekdaysOnly)) {
+          await tx
+            .update(messages)
+            .set({
+              status: job.status,
+              retryApproved: job.retryApproved,
+              attemptedAt: job.attemptedAt,
+              checkedAt: job.checkedAt,
+              sendAt: pickRandomEasternSendTime({
+                from: now,
+                weekdaysOnly: plan.weekdaysOnly,
+              }),
+              error: '已顺延至美东随机发送时段',
+            })
+            .where(eq(messages.id, job.id));
+          return;
+        }
       }
     }
-    let result: GmailMessage;
+    let result: { id: string };
     try {
-      result = await gmail.send(
-        gmailRaw(job, messageIdFor(job), parentMessageId),
-        parent?.threadId ?? undefined,
-      );
+      result = await resend.send(job, parentMessageId ?? undefined);
     } catch (error) {
       if (
-        error instanceof GmailError &&
+        error instanceof ResendError &&
         error.status >= 400 &&
         error.status < 500 &&
-        error.status !== 408
+        ![408, 409, 425].includes(error.status)
       ) {
         const retryable = [401, 429].includes(error.status);
         await update(retryable ? 'queued' : 'failed', error.message);
         return error;
       } else {
-        await update('uncertain', '发送结果未知，等待核对 Gmail 已发送邮件');
+        await update('uncertain', unknownSend);
       }
       return;
     }
-    await recordSent(tx, job, result);
+    await recordSent(tx, job, { resendId: result.id });
+  });
+  if (providerError) throw providerError;
+}
+
+const unknownGmailSend =
+  'Google 邮件发送结果未知，请在已发送邮件中核对。系统已暂停自动重发此邮件';
+
+async function reconcileGmailOutreach(db: Database) {
+  const secret = process.env.BETTER_AUTH_SECRET?.trim();
+  const gmailRows = await db
+    .select()
+    .from(mailboxes)
+    .where(and(eq(mailboxes.provider, 'gmail'), eq(mailboxes.enabled, true)))
+    .orderBy(asc(mailboxes.address));
+  if (!gmailRows.length) return;
+
+  for (const row of gmailRows) {
+    await reconcileSingleGmailMailbox(db, row, secret).catch(
+      (error: unknown) => {
+        console.error(
+          `Gmail mailbox reconciliation failed (${row.address}):`,
+          error instanceof Error ? error.message : 'UnknownError',
+        );
+      },
+    );
+  }
+}
+
+async function reconcileSingleGmailMailbox(
+  db: Database,
+  row: MailboxRow,
+  secret: string | undefined,
+) {
+  await db.transaction(async (lock) => {
+    const { rows } = await lock.execute<{ acquired: boolean }>(
+      sql`select pg_try_advisory_xact_lock(hashtextextended(${'gmail-outreach:' + row.address}, 0)) as acquired`,
+    );
+    if (!rows[0]?.acquired) return;
+
+    const updateState = (
+      status: MailboxRow['status'],
+      error: string | null,
+      extra?: Partial<Pick<MailboxRow, 'receivedThrough'>>,
+    ) =>
+      db
+        .update(mailboxes)
+        .set({
+          status,
+          error,
+          checkedAt: new Date(),
+          updatedAt: new Date(),
+          ...extra,
+        })
+        .where(eq(mailboxes.address, row.address));
+
+    if (!secret || !row.credentialsEncrypted) {
+      await updateState(
+        'unconfigured',
+        '缺少发件箱凭据或加密密钥，请重新保存应用专用密码',
+      );
+      return;
+    }
+
+    let client: GmailSmtpImapClient;
+    try {
+      const credentials = decryptMailboxCredentials(
+        row.credentialsEncrypted,
+        secret,
+      );
+      client = new GmailSmtpImapClient({
+        address: row.address,
+        displayName: row.displayName,
+        credentials,
+      });
+    } catch (error) {
+      await updateState(
+        'failed',
+        error instanceof Error ? error.message : '无法解密发件箱凭据',
+      );
+      return;
+    }
+
+    // Recover stuck sending messages
+    await db
+      .update(messages)
+      .set({
+        status: 'uncertain',
+        error: unknownGmailSend,
+        retryApproved: false,
+      })
+      .where(
+        and(
+          eq(messages.provider, 'gmail'),
+          eq(messages.mailbox, row.address),
+          eq(messages.status, 'sending'),
+        ),
+      );
+
+    const now = new Date();
+    const shouldVerifyAndPoll =
+      row.status !== 'connected' ||
+      !row.checkedAt ||
+      now.getTime() - row.checkedAt.getTime() >= 60_000;
+
+    try {
+      if (shouldVerifyAndPoll) {
+        if (row.status !== 'connected') {
+          await client.verify();
+        }
+        await pollGmailReplies(db, client, row);
+        await updateState('connected', null, { receivedThrough: now });
+      }
+      if (row.paused) return;
+
+      const [job] = await db
+        .select()
+        .from(messages)
+        .where(
+          and(
+            eq(messages.provider, 'gmail'),
+            eq(messages.mailbox, row.address),
+            lte(messages.sendAt, new Date()),
+            or(
+              eq(messages.status, 'queued'),
+              and(
+                eq(messages.status, 'failed'),
+                eq(messages.retryApproved, true),
+              ),
+            ),
+          ),
+        )
+        .orderBy(asc(messages.sendAt), asc(messages.id))
+        .limit(1);
+
+      if (job) {
+        await dispatchGmail(db, client, row, job);
+      }
+    } catch (error) {
+      await updateState(
+        'failed',
+        error instanceof GmailTransportError
+          ? error.message
+          : 'Google 邮箱同步未完成，后台将继续检查',
+      );
+    }
+  });
+}
+
+async function pollGmailReplies(
+  db: Database,
+  client: GmailSmtpImapClient,
+  mailbox: MailboxRow,
+) {
+  const now = new Date();
+  const since = new Date(
+    (mailbox.receivedThrough?.getTime() ?? now.getTime() - 24 * 60 * 60_000) -
+      5 * 60_000,
+  );
+  const incoming = await client.pollReplies(since);
+  for (const received of incoming) {
+    if (!received.references.size) continue;
+    const [existing] = await db
+      .select({ id: replies.id })
+      .from(replies)
+      .where(eq(replies.externalId, received.externalId))
+      .limit(1);
+    if (existing) continue;
+
+    const candidates = await db
+      .select()
+      .from(messages)
+      .where(
+        and(
+          eq(messages.provider, 'gmail'),
+          eq(messages.mailbox, mailbox.address),
+          eq(messages.recipient, received.sender),
+          eq(messages.status, 'sent'),
+          lte(messages.sentAt, received.receivedAt),
+        ),
+      );
+    if (!candidates.length) continue;
+
+    const roots = new Set<string>();
+    for (const mail of candidates) {
+      if (mail.messageId && received.references.has(mail.messageId)) {
+        roots.add(mail.parentId ?? mail.id);
+      }
+    }
+    if (!roots.size) continue;
+
+    await db.transaction(async (tx) => {
+      for (const rootId of roots) {
+        await tx
+          .insert(replies)
+          .values({
+            rootId,
+            externalId: received.externalId,
+            sender: received.sender,
+            body: received.body,
+            receivedAt: received.receivedAt,
+          })
+          .onConflictDoNothing();
+        await tx
+          .update(messages)
+          .set({
+            status: 'stopped',
+            error: '原线程已收到回复',
+            retryApproved: false,
+          })
+          .where(
+            and(
+              eq(messages.parentId, rootId),
+              inArray(messages.status, ['queued', 'failed']),
+            ),
+          );
+        if (isUnsubscribe(received.body)) {
+          await tx
+            .insert(unsubscribes)
+            .values({ mailbox: mailbox.address, recipient: received.sender })
+            .onConflictDoNothing();
+        }
+      }
+    });
+  }
+}
+
+async function dispatchGmail(
+  db: Database,
+  client: GmailSmtpImapClient,
+  mailboxRow: MailboxRow,
+  job: Mail,
+) {
+  const isRecipientAllowed = job.creatorOutreach
+    ? mailboxRow.dailyLimit > 0
+    : config.recipients.includes(job.recipient);
+  const [parent] = job.parentId
+    ? await db
+        .select()
+        .from(messages)
+        .where(
+          and(
+            eq(messages.id, job.parentId),
+            eq(messages.provider, 'gmail'),
+            eq(messages.mailbox, job.mailbox),
+            eq(messages.status, 'sent'),
+          ),
+        )
+    : [];
+  const parentMessageId = parent?.messageId ?? null;
+
+  const claimed = await db
+    .update(messages)
+    .set({
+      status: 'sending',
+      attemptedAt: new Date(),
+      checkedAt: null,
+      retryApproved: false,
+      error: null,
+    })
+    .where(and(eq(messages.id, job.id), eq(messages.status, job.status)))
+    .returning({ id: messages.id });
+  if (!claimed.length) return;
+
+  const providerError = await db.transaction(async (tx) => {
+    const [mailbox] = await tx
+      .select()
+      .from(mailboxes)
+      .where(eq(mailboxes.address, job.mailbox))
+      .for('update');
+    const [intent] = await tx
+      .select({ status: messages.status })
+      .from(messages)
+      .where(eq(messages.id, job.id))
+      .for('update');
+    if (intent?.status !== 'sending') return;
+
+    const update = (status: Mail['status'], error: string) =>
+      tx
+        .update(messages)
+        .set({ status, error, retryApproved: false })
+        .where(eq(messages.id, job.id));
+
+    const [creator] = await tx
+      .select({
+        deletedAt: creators.deletedAt,
+        engagement: creators.engagement,
+        verification: creators.contactVerification,
+      })
+      .from(creators)
+      .where(
+        and(eq(creators.id, job.creatorId), eq(creators.product, job.product)),
+      )
+      .for('share');
+    if (!creator || creator.deletedAt) {
+      await update('stopped', '创作者已从资源库删除');
+      return;
+    }
+    if (job.parentId) {
+      const [root] = await tx
+        .select({ stoppedAt: messages.followupsStoppedAt })
+        .from(messages)
+        .where(eq(messages.id, job.parentId));
+      if (root?.stoppedAt) {
+        await update('stopped', '管理员已停止自动跟进');
+        return;
+      }
+    }
+    if (!mailbox || !mailbox.enabled || mailbox.paused) {
+      await tx
+        .update(messages)
+        .set({
+          status: job.status,
+          error: job.error,
+          retryApproved: job.retryApproved,
+          attemptedAt: job.attemptedAt,
+          checkedAt: job.checkedAt,
+        })
+        .where(eq(messages.id, job.id));
+      return;
+    }
+    if (
+      !isRecipientAllowed ||
+      !(await hasWriteAccess(tx, job.actorId, job.product)) ||
+      (parent &&
+        parent.actorId !== job.actorId &&
+        !(await hasWriteAccess(tx, parent.actorId, parent.product)))
+    ) {
+      await update('stopped', '发信权限已撤回、产品已归档或收件地址已移除');
+      return;
+    }
+    const [optOut] = await tx
+      .select()
+      .from(unsubscribes)
+      .where(eq(unsubscribes.recipient, job.recipient))
+      .limit(1);
+    if (optOut) {
+      await update('stopped', '此联系人已退订');
+      return;
+    }
+    if (job.creatorOutreach) {
+      if (creator.engagement?.contact?.email !== job.recipient) {
+        await update('stopped', '商务邮箱已变更，请核对创作者档案');
+        return;
+      }
+      if (
+        creator.verification?.email === job.recipient &&
+        (creator.verification.status === 'invalid' ||
+          creator.verification.status === 'disposable')
+      ) {
+        await update('stopped', '商务邮箱无效或是临时邮箱');
+        return;
+      }
+      const [usage] = await tx
+        .select({ count: sql<number>`count(*)::int` })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.provider, 'gmail'),
+            eq(messages.mailbox, job.mailbox),
+            sql`${messages.id} <> ${job.id}`,
+            eq(messages.creatorOutreach, true),
+            sql`coalesce(${messages.sentAt}, ${messages.attemptedAt}) >= date_trunc('day', now(), 'Asia/Shanghai')`,
+            inArray(messages.status, ['sent', 'sending', 'uncertain']),
+          ),
+        );
+      if ((usage?.count ?? 0) >= mailbox.dailyLimit) {
+        await tx
+          .update(messages)
+          .set({
+            status: job.status,
+            error: '该邮箱已达到当日上限，已顺延至美东次日随机时段',
+            retryApproved: job.retryApproved,
+            attemptedAt: job.attemptedAt,
+            checkedAt: job.checkedAt,
+            sendAt: pickRandomEasternSendTime({
+              from: new Date(),
+              minDaysOffset: 1,
+            }),
+          })
+          .where(eq(messages.id, job.id));
+        return;
+      }
+    }
+    if (job.parentId) {
+      const [reply] = await tx
+        .select({ id: replies.id })
+        .from(replies)
+        .where(eq(replies.rootId, job.parentId))
+        .limit(1);
+      if (reply) {
+        await update('stopped', '原线程已收到回复');
+        return;
+      }
+      if (
+        !parent ||
+        !parentMessageId ||
+        !/^<[^<>\s]+@[^<>\s]+>$/.test(parentMessageId)
+      ) {
+        await update('failed', '无法确认原信的邮件标识');
+        return;
+      }
+    }
+    const plan = parent?.followupPlan;
+    if (plan) {
+      if (hasCustomWindow(plan)) {
+        const next = nextSendWindow(plan, sql`statement_timestamp()`);
+        const {
+          rows: [window],
+        } = await tx.execute<{ blocked: boolean }>(sql`
+          select ${next} > statement_timestamp() as blocked
+        `);
+        if (!window) throw new Error('无法计算跟进发送窗口');
+        if (window.blocked) {
+          await tx
+            .update(messages)
+            .set({
+              status: job.status,
+              retryApproved: job.retryApproved,
+              attemptedAt: job.attemptedAt,
+              checkedAt: job.checkedAt,
+              sendAt: next,
+              error: '已顺延至收件人发送窗口',
+            })
+            .where(eq(messages.id, job.id));
+          return;
+        }
+      } else {
+        const now = new Date();
+        if (!isWithinEasternSendWindow(now, plan.weekdaysOnly)) {
+          await tx
+            .update(messages)
+            .set({
+              status: job.status,
+              retryApproved: job.retryApproved,
+              attemptedAt: job.attemptedAt,
+              checkedAt: job.checkedAt,
+              sendAt: pickRandomEasternSendTime({
+                from: now,
+                weekdaysOnly: plan.weekdaysOnly,
+              }),
+              error: '已顺延至美东随机发送时段',
+            })
+            .where(eq(messages.id, job.id));
+          return;
+        }
+      }
+    }
+
+    let result: { messageId: string };
+    try {
+      result = await client.send(job, parentMessageId ?? undefined);
+    } catch (error) {
+      if (error instanceof GmailTransportError) {
+        await update(error.retryable ? 'queued' : 'failed', error.message);
+        return error;
+      }
+      await update('uncertain', unknownGmailSend);
+      return;
+    }
+    await recordSent(tx, job, { messageId: result.messageId });
   });
   if (providerError) throw providerError;
 }
