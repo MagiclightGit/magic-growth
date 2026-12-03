@@ -83,6 +83,11 @@ export const discoveryRuns = pgTable(
     index('outreach_discovery_run_queue_idx').on(table.status, table.createdAt),
   ],
 );
+export const discoveryBudget = pgTable('outreach_youtube_discovery_budget', {
+  quotaDay: text('quota_day').primaryKey(),
+  searches: integer('searches').notNull().default(0),
+  units: integer('units').notNull().default(0),
+});
 export const batches = pgTable(
   'outreach_batches',
   {

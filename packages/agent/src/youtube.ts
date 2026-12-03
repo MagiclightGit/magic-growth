@@ -768,6 +768,11 @@ export async function collectYouTubeCreatorsUntilTarget(options: {
   requireEmail: boolean;
   existingChannelIds: ReadonlySet<string>;
   maxPages?: number;
+  cursor?: {
+    order: 'relevance' | 'date';
+    pageToken?: string;
+    emptyPages: number;
+  };
   fetchPage: (params: {
     pageToken?: string;
     order: 'relevance' | 'date';
@@ -781,6 +786,8 @@ export async function collectYouTubeCreatorsUntilTarget(options: {
   creators: CollectedDiscoveryCreator[];
   found: number;
   pagesSearched: number;
+  cursor: NonNullable<typeof options.cursor>;
+  exhausted: boolean;
 }> {
   const targetCount = Math.max(1, Math.floor(options.targetCount));
   const maxPages = Math.max(
@@ -792,9 +799,10 @@ export async function collectYouTubeCreatorsUntilTarget(options: {
 
   let found = 0;
   let pagesSearched = 0;
-  let order: 'relevance' | 'date' = 'relevance';
-  let pageToken: string | undefined;
-  let consecutiveEmptyNewPages = 0;
+  let order = options.cursor?.order ?? 'relevance';
+  let pageToken = options.cursor?.pageToken;
+  let consecutiveEmptyNewPages = options.cursor?.emptyPages ?? 0;
+  let exhausted = false;
 
   while (pagesSearched < maxPages && collected.length < targetCount) {
     const page = await options.fetchPage({
@@ -844,8 +852,6 @@ export async function collectYouTubeCreatorsUntilTarget(options: {
       });
     }
 
-    if (collected.length >= targetCount) break;
-
     if (
       page.nextPageToken &&
       page.rawChannelCount > 0 &&
@@ -857,6 +863,7 @@ export async function collectYouTubeCreatorsUntilTarget(options: {
       pageToken = undefined;
       consecutiveEmptyNewPages = 0;
     } else {
+      exhausted = true;
       break;
     }
   }
@@ -865,6 +872,8 @@ export async function collectYouTubeCreatorsUntilTarget(options: {
     creators: collected,
     found,
     pagesSearched,
+    cursor: { order, pageToken, emptyPages: consecutiveEmptyNewPages },
+    exhausted,
   };
 }
 

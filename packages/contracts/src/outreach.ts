@@ -152,6 +152,10 @@ export type DiscoveryRule = DiscoveryRuleInput & {
   id: string;
   revision: number;
 };
+export function youtubeEmailTarget(value: string | undefined) {
+  return z.coerce.number().int().min(1).max(1000).safeParse(value).data ?? 0;
+}
+
 export type DiscoveryRun = {
   id: string;
   snapshot: DiscoveryRule;
@@ -163,6 +167,14 @@ export type DiscoveryRun = {
     matched: number;
     added: number;
     pagesSearched?: number;
+    cursor?: {
+      order: 'relevance' | 'date';
+      pageToken?: string;
+      emptyPages: number;
+    };
+    exhausted?: boolean;
+    scannedChannelIds?: string[];
+    stopReason?: string;
     creatorIds: string[];
   } | null;
   error: string | null;
@@ -385,6 +397,7 @@ export type Creator = {
   engagement?: CreatorEngagement | null;
   contactVerification?: ContactVerification | null;
   hasContact?: boolean;
+  unsubscribed?: boolean;
   outreachState?: CreatorOutreachState;
   deletedAt?: string | null;
 };
@@ -416,6 +429,7 @@ export type OutreachMessage = {
   resendId: string | null;
   templateId: string | null;
   recipient: string;
+  unsubscribed?: boolean;
   subject: string;
   body: string;
   status: OutreachStatus;

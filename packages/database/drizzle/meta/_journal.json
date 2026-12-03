@@ -239,6 +239,20 @@
       "when": 1796280150595,
       "tag": "0033_quick_demogoblin",
       "breakpoints": true
+    },
+    {
+      "idx": 34,
+      "version": "7",
+      "when": 1796289718458,
+      "tag": "0034_outreach_message_notifications",
+      "breakpoints": true
+    },
+    {
+      "idx": 35,
+      "version": "7",
+      "when": 1796290823841,
+      "tag": "0035_youtube_discovery_budget",
+      "breakpoints": true
     }
   ]
 }

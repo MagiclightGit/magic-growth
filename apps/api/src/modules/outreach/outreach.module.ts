@@ -12,8 +12,11 @@ import {
   Post,
   Query,
   Req,
+  Res,
   StreamableFile,
 } from '@nestjs/common';
+import type { Response } from 'express';
+import { fromNodeHeaders } from 'better-auth/node';
 import {
   creatorCsv,
   creatorEngagementInput,
@@ -36,12 +39,14 @@ import {
 } from '@guangmo/contracts';
 import { z } from 'zod';
 import { Roles, type AuthRequest } from '../auth/auth.guard.js';
+import { AuthService } from '../auth/auth.service.js';
 import { ProductAccess } from '../products/product-access.service.js';
 import { parse } from '../../platform/validation.js';
 import { CreatorsService } from './creators.service.js';
 import { MailService } from './mail.service.js';
 import { YouTubeService } from './youtube.service.js';
 import { DiscoveryService } from './discovery.service.js';
+import { MessageEventsService } from './message-events.service.js';
 
 @Controller('outreach')
 class OutreachController {
@@ -51,6 +56,9 @@ class OutreachController {
     @Inject(MailService) private readonly mail: MailService,
     @Inject(YouTubeService) private readonly youtube: YouTubeService,
     @Inject(DiscoveryService) private readonly discovery: DiscoveryService,
+    @Inject(MessageEventsService)
+    private readonly messageEvents: MessageEventsService,
+    @Inject(AuthService) private readonly auth: AuthService,
   ) {}
 
   private async require(raw: string, write = false) {
@@ -61,6 +69,45 @@ class OutreachController {
 
   @Get('mailbox') mailbox(@Req() req: AuthRequest) {
     return this.mail.mailbox(req.member.role !== 'viewer');
+  }
+
+  @Get(':product/message-events')
+  async streamMessageEvents(
+    @Param('product') raw: string,
+    @Req() req: AuthRequest,
+    @Res() res: Response,
+  ) {
+    const product = await this.require(raw);
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.flushHeaders();
+    const subscription = this.messageEvents.events.subscribe({
+      next: (changedProduct) => {
+        if (changedProduct === null || changedProduct === product) {
+          if (!res.write('event: messages-changed\ndata: {}\n\n')) res.end();
+        }
+      },
+      complete: () => res.end(),
+    });
+    const heartbeat = setInterval(() => {
+      void this.auth.auth.api
+        .getSession({ headers: fromNodeHeaders(req.headers) })
+        .then(async (session) => {
+          if (!session || session.user.disabled) {
+            res.end();
+            return;
+          }
+          await this.access.require(product);
+          if (!res.writableEnded && !res.write(': heartbeat\n\n')) res.end();
+        })
+        .catch(() => res.end());
+    }, 25000);
+    const cleanup = () => {
+      clearInterval(heartbeat);
+      subscription.unsubscribe();
+    };
+    res.once('close', cleanup);
+    res.once('finish', cleanup);
   }
 
   @Post('mailbox/pause') @Roles('admin') pause(@Body() body: unknown) {
@@ -504,12 +551,54 @@ class OutreachController {
     );
   }
 
+  @Post(':product/messages/:id/cancel')
+  @Roles('admin', 'operator')
+  async cancelMessage(
+    @Param('product') raw: string,
+    @Param('id') id: string,
+    @Req() req: AuthRequest,
+  ) {
+    return this.mail.cancel(
+      await this.require(raw, true),
+      parse(z.uuid(), id),
+      req.member.id,
+    );
+  }
+
+  @Post(':product/messages/:id/send-now')
+  @Roles('admin', 'operator')
+  async sendMessageNow(
+    @Param('product') raw: string,
+    @Param('id') id: string,
+    @Req() req: AuthRequest,
+  ) {
+    return this.mail.sendNow(
+      await this.require(raw, true),
+      parse(z.uuid(), id),
+      req.member.id,
+    );
+  }
+
   @Post(':product/messages/:id/unsubscribe')
   @Roles('admin', 'operator')
   async unsubscribe(@Param('product') raw: string, @Param('id') id: string) {
     return this.mail.unsubscribe(
       await this.require(raw, true),
       parse(z.uuid(), id),
+    );
+  }
+
+  @Post(':product/messages/:id/revoke-unsubscribe')
+  @Roles('admin')
+  async revokeUnsubscribe(
+    @Param('product') raw: string,
+    @Param('id') id: string,
+    @Req() req: AuthRequest,
+  ) {
+    return this.mail.revokeUnsubscribe(
+      await this.require(raw, true),
+      parse(z.uuid(), id),
+      req.member.id,
     );
   }
 
@@ -532,6 +621,12 @@ class OutreachController {
 
 @Module({
   controllers: [OutreachController],
-  providers: [CreatorsService, MailService, YouTubeService, DiscoveryService],
+  providers: [
+    CreatorsService,
+    MailService,
+    YouTubeService,
+    DiscoveryService,
+    MessageEventsService,
+  ],
 })
 export class OutreachModule {}

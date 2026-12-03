@@ -6,11 +6,14 @@ import {
   ServiceUnavailableException,
   BadGatewayException,
 } from '@nestjs/common';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql } from 'drizzle-orm';
 import { outreach } from '@guangmo/database';
 import { proposeYouTubeRule } from '@guangmo/agent/youtube';
 import { env } from '../../config/env.js';
-import type { DiscoveryRuleInput } from '@guangmo/contracts';
+import {
+  youtubeEmailTarget,
+  type DiscoveryRuleInput,
+} from '@guangmo/contracts';
 import { DatabaseService } from '../../platform/database.module.js';
 
 const { discoveryRules: rules, discoveryRuns: runs } = outreach;
@@ -39,7 +42,11 @@ export class DiscoveryService {
 
   async list(product: string) {
     const db = this.database.db;
-    const [records, history] = await Promise.all([
+    const goal =
+      product === 'MagicTattoo'
+        ? youtubeEmailTarget(process.env.YOUTUBE_DISCOVERY_EMAIL_TARGET)
+        : 0;
+    const [records, history, progress] = await Promise.all([
       db
         .select()
         .from(rules)
@@ -51,6 +58,16 @@ export class DiscoveryService {
         .where(eq(runs.product, product))
         .orderBy(desc(runs.createdAt), desc(runs.id))
         .limit(50),
+      goal
+        ? db.execute<{ added: number; searches: number; units: number }>(sql`
+        select coalesce((select sum((result->>'added')::int) from ${runs}
+          where product = ${product} and "window" like
+            'email-target:' || to_char(now() at time zone 'Asia/Shanghai','YYYY-MM-DD') || ':%'), 0)::int as added,
+          coalesce(b.searches,0) as searches, coalesce(b.units,0) as units
+        from (select to_char(now() at time zone 'America/Los_Angeles','YYYY-MM-DD') as day) q
+        left join ${outreach.discoveryBudget} b on b.quota_day = q.day
+      `)
+        : undefined,
     ]);
     return {
       rules: records.map(({ id, settings, revision }) => ({
@@ -60,6 +77,7 @@ export class DiscoveryService {
       })),
       runs: history,
       youtubeConfigured: Boolean(process.env.YOUTUBE_DATA_API_KEY?.trim()),
+      campaign: progress ? { goal, ...progress.rows[0] } : undefined,
     };
   }
 

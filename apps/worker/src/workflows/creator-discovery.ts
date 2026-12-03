@@ -1,5 +1,5 @@
-import { and, asc, eq, isNull, sql } from 'drizzle-orm';
-import type { CreatorEngagement } from '@guangmo/contracts';
+import { and, asc, eq, isNull, like, sql } from 'drizzle-orm';
+import { youtubeEmailTarget, type CreatorEngagement } from '@guangmo/contracts';
 import {
   collectYouTubeCreatorsUntilTarget,
   discoverYouTubeContacts,
@@ -9,8 +9,44 @@ import { outreach, type Database } from '@guangmo/database';
 import { hasWriteAccess } from './outreach.js';
 
 const { creators, discoveryRules: rules, discoveryRuns: runs } = outreach;
+const targetProduct = 'MagicTattoo';
+const searchLimit = 80;
+const unitLimit = 8000;
+const quotaDay = sql`to_char(clock_timestamp() at time zone 'America/Los_Angeles', 'YYYY-MM-DD')`;
+const targetWindow = sql<string>`'email-target:' || to_char(now() at time zone 'Asia/Shanghai', 'YYYY-MM-DD') || ':'`;
+
+function campaignRuns(db: Pick<Database, 'select'>) {
+  return db
+    .select()
+    .from(runs)
+    .where(
+      and(
+        eq(runs.product, targetProduct),
+        like(runs.window, sql`${targetWindow} || '%'`),
+      ),
+    )
+    .orderBy(asc(runs.createdAt), asc(runs.id));
+}
+
+async function reserveQuota(db: Database, searches: number, units: number) {
+  const budget = outreach.discoveryBudget;
+  const [reserved] = await db
+    .insert(budget)
+    .values({ quotaDay, searches, units })
+    .onConflictDoUpdate({
+      target: budget.quotaDay,
+      set: {
+        searches: sql`${budget.searches} + ${searches}`,
+        units: sql`${budget.units} + ${units}`,
+      },
+      setWhere: sql`${budget.searches} + ${searches} <= ${searchLimit} and ${budget.units} + ${units} <= ${unitLimit}`,
+    })
+    .returning({ day: budget.quotaDay });
+  return Boolean(reserved);
+}
 
 export async function reconcileCreatorDiscovery(db: Database) {
+  const goal = youtubeEmailTarget(process.env.YOUTUBE_DISCOVERY_EMAIL_TARGET);
   const localTime = sql`now() at time zone (${rules.settings}->>'timezone')`;
   const dailyWindow = sql`'daily:' || to_char(${localTime}, 'YYYY-MM-DD')`;
   await db.execute(sql`
@@ -19,6 +55,7 @@ export async function reconcileCreatorDiscovery(db: Database) {
       ${rules.settings} || jsonb_build_object('id', ${rules.id}, 'revision', ${rules.revision})
     from ${rules}
     where (${rules.settings}->>'enabled')::boolean
+      and (${goal} = 0 or ${rules.product} <> ${targetProduct})
       and (${localTime})::time >= make_time(
         (${rules.settings}->>'hour')::integer, (${rules.settings}->>'minute')::integer, 0)
       and not exists (select 1 from ${runs}
@@ -28,6 +65,87 @@ export async function reconcileCreatorDiscovery(db: Database) {
     on conflict (rule_id, "window") do nothing
   `);
   await db.transaction(async (tx) => {
+    const {
+      rows: [lock],
+    } = await tx.execute<{ acquired: boolean }>(
+      sql`select pg_try_advisory_xact_lock(hashtext('outreach-creator-discovery')) as acquired`,
+    );
+    if (!lock?.acquired) return;
+    const history = goal ? await campaignRuns(tx) : [];
+    const addedToday = history.reduce(
+      (sum, run) => sum + (run.result?.added ?? 0),
+      0,
+    );
+    if (
+      goal &&
+      addedToday < goal &&
+      !history.some(({ status }) => status === 'queued')
+    ) {
+      const [budget] = await tx
+        .select()
+        .from(outreach.discoveryBudget)
+        .where(eq(outreach.discoveryBudget.quotaDay, quotaDay));
+      if (
+        (!budget ||
+          (budget.searches < searchLimit && budget.units <= unitLimit - 2)) &&
+        !history.some(
+          ({ result }) => result?.stopReason === 'YouTube 项目配额受限',
+        )
+      ) {
+        const candidates = await tx
+          .select()
+          .from(rules)
+          .where(
+            and(
+              eq(rules.product, targetProduct),
+              sql`(${rules.settings}->>'enabled')::boolean and
+          (${localTime})::time >= make_time(
+            (${rules.settings}->>'hour')::integer, (${rules.settings}->>'minute')::integer, 0)`,
+            ),
+          );
+        const eligible = candidates
+          .map((rule) => ({
+            rule,
+            passes: history.filter(
+              (run) =>
+                run.ruleId === rule.id &&
+                run.snapshot.revision === rule.revision,
+            ),
+          }))
+          .filter(({ passes }) => {
+            const last = passes.at(-1);
+            return (
+              !last || (last.status === 'completed' && !last.result?.exhausted)
+            );
+          })
+          .sort(
+            (first, second) =>
+              first.passes.length - second.passes.length ||
+              first.rule.settings.name.localeCompare(
+                second.rule.settings.name,
+              ) ||
+              first.rule.id.localeCompare(second.rule.id),
+          );
+        const next = eligible[0]?.rule;
+        if (next) {
+          await tx
+            .insert(runs)
+            .values({
+              product: next.product,
+              actorId: next.actorId,
+              ruleId: next.id,
+              window: sql`${targetWindow} || ${String(history.length + 1)}`,
+              snapshot: {
+                ...next.settings,
+                requireEmail: true,
+                id: next.id,
+                revision: next.revision,
+              },
+            })
+            .onConflictDoNothing();
+        }
+      }
+    }
     const [job] = await tx
       .select()
       .from(runs)
@@ -36,13 +154,22 @@ export async function reconcileCreatorDiscovery(db: Database) {
       .limit(1)
       .for('update', { skipLocked: true });
     if (!job) return;
+    const campaign = job.window.startsWith('email-target:');
+    const previous = history
+      .filter(
+        (run) =>
+          run.ruleId === job.ruleId &&
+          run.snapshot.revision === job.snapshot.revision &&
+          run.result,
+      )
+      .at(-1);
     let result: typeof runs.$inferInsert.result = null;
     let error: string | null = null;
     try {
       result = await tx.transaction(async (work) => {
         if (!(await hasWriteAccess(work, job.actorId, job.product)))
           throw new Error('发起成员已失去产品写权限');
-        if (job.window.startsWith('daily:')) {
+        if (campaign || job.window.startsWith('daily:')) {
           const [rule] = await work
             .select()
             .from(rules)
@@ -56,6 +183,14 @@ export async function reconcileCreatorDiscovery(db: Database) {
           )
             throw new Error('定时规则已暂停或更新');
         }
+        if (campaign && (!goal || addedToday >= goal))
+          return {
+            found: 0,
+            matched: 0,
+            added: 0,
+            creatorIds: [],
+            stopReason: '已达到寻人目标或任务已关闭',
+          };
         const apiKey = process.env.YOUTUBE_DATA_API_KEY;
         const requireEmail = Boolean(job.snapshot.requireEmail);
         const existingRows = await work
@@ -66,6 +201,12 @@ export async function reconcileCreatorDiscovery(db: Database) {
           .from(creators)
           .where(eq(creators.product, job.product));
         const existingChannelIds = new Set<string>();
+        if (campaign) {
+          for (const run of history) {
+            for (const id of run.result?.scannedChannelIds ?? [])
+              existingChannelIds.add(id);
+          }
+        }
         for (const row of existingRows) {
           if (row.youtubeSource?.channelId) {
             existingChannelIds.add(row.youtubeSource.channelId);
@@ -74,23 +215,68 @@ export async function reconcileCreatorDiscovery(db: Database) {
           if (match?.[1]) existingChannelIds.add(match[1]);
         }
 
+        let stopReason: string | undefined;
+        const scannedChannelIds: string[] = [];
         const collected = await collectYouTubeCreatorsUntilTarget({
-          targetCount: job.snapshot.limit,
+          targetCount: campaign
+            ? Math.min(goal - addedToday, job.snapshot.limit)
+            : job.snapshot.limit,
           minSubscribers: job.snapshot.minSubscribers,
           requireEmail,
           existingChannelIds,
-          maxPages: 10,
-          fetchPage: ({ pageToken, order, skipChannelIds }) =>
-            searchYouTubePage(apiKey, job.snapshot.keyword, {
-              pageToken,
-              order,
-              skipChannelIds,
-            }),
-          deepLookupContacts: (channelId, videoId) =>
-            discoverYouTubeContacts(apiKey, channelId, {
-              videoId,
-              scanExternalLinks: true,
-            }),
+          maxPages: campaign ? 1 : 10,
+          cursor: campaign ? previous?.result?.cursor : undefined,
+          fetchPage: async ({ pageToken, order, skipChannelIds }) => {
+            if (campaign && !(await reserveQuota(db, 1, 2))) {
+              stopReason = '已达到自动寻找额度上限';
+              return { items: [], rawChannelCount: 0 };
+            }
+            try {
+              const page = await searchYouTubePage(
+                apiKey,
+                job.snapshot.keyword,
+                {
+                  pageToken,
+                  order,
+                  skipChannelIds,
+                },
+              );
+              if (campaign)
+                scannedChannelIds.push(
+                  ...page.items.map(({ source }) => source.channelId),
+                );
+              return page;
+            } catch (failure) {
+              if (
+                !campaign ||
+                !(failure instanceof Error) ||
+                !failure.message.includes('请求受限')
+              )
+                throw failure;
+              stopReason = 'YouTube 项目配额受限';
+              return { items: [], rawChannelCount: 0 };
+            }
+          },
+          deepLookupContacts: async (channelId, videoId) => {
+            if (campaign && (stopReason || !(await reserveQuota(db, 0, 3)))) {
+              stopReason ??= '已达到自动寻找额度上限';
+              return [];
+            }
+            try {
+              return await discoverYouTubeContacts(apiKey, channelId, {
+                videoId,
+                scanExternalLinks: true,
+              });
+            } catch (failure) {
+              if (
+                campaign &&
+                failure instanceof Error &&
+                failure.message.includes('请求受限')
+              )
+                stopReason = 'YouTube 项目配额受限';
+              throw failure;
+            }
+          },
         });
 
         const creatorIds: string[] = [];
@@ -164,6 +350,20 @@ export async function reconcileCreatorDiscovery(db: Database) {
           added,
           pagesSearched: collected.pagesSearched,
           creatorIds,
+          ...(campaign
+            ? {
+                cursor: collected.cursor,
+                scannedChannelIds,
+                exhausted: collected.exhausted || Boolean(stopReason),
+                stopReason:
+                  stopReason ??
+                  (addedToday + added >= goal
+                    ? '已达到寻人目标'
+                    : collected.exhausted
+                      ? '此规则暂无更多搜索结果'
+                      : undefined),
+              }
+            : {}),
         };
       });
     } catch (failure) {

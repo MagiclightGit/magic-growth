@@ -77,18 +77,19 @@ export function CreatorDetail({
   const { creator, messages, replies } = detail.data ?? {};
   const canEdit = writable && !creator?.deletedAt;
   const savedContact = creator?.engagement?.contact?.email;
-  const mailboxBlock = !mailbox
-    ? '正在读取发件池状态。'
-    : mailbox.status !== 'connected'
-      ? '发件池暂未连通，请在顶部检查 Resend 或 Google 发件箱配置。'
-      : !mailbox.creatorDailyLimit
-        ? '管理员尚未开启正式发信额度。'
-        : mailbox.paused
-          ? '发件池已暂停，恢复后即可发送。'
-          : undefined;
+  const mailboxBlock = creator?.unsubscribed
+    ? '此联系人已退订。'
+    : !mailbox
+      ? '正在读取发件池状态。'
+      : mailbox.status !== 'connected'
+        ? '发件池暂未连通，请在顶部检查 Resend 或 Google 发件箱配置。'
+        : !mailbox.creatorDailyLimit
+          ? '管理员尚未开启正式发信额度。'
+          : mailbox.paused
+            ? '发件池已暂停，恢复后即可发送。'
+            : undefined;
   const contact = savedContact && !mailboxBlock ? savedContact : undefined;
-  const hasTestRecipients = (mailbox?.recipients?.length ?? 0) > 0;
-  const needsEmailFirst = !savedContact && !hasTestRecipients;
+  const needsEmailFirst = !savedContact;
 
   const invalidateLists = () => {
     void client.invalidateQueries({ queryKey: ['outreach-creators'] });
@@ -151,7 +152,9 @@ export function CreatorDetail({
               </Badge>
             )}
             {creator &&
-              (savedContact ? (
+              (creator.unsubscribed ? (
+                <Badge variant="neutral">已退订</Badge>
+              ) : savedContact ? (
                 <Badge variant="success">可发信</Badge>
               ) : creator.email ? (
                 <Badge variant="warning">待确认邮箱</Badge>
@@ -314,16 +317,18 @@ export function CreatorDetail({
                         base={base}
                         creator={creator}
                         admin={admin}
-                        recipients={mailbox?.recipients ?? []}
                         mailboxes={mailbox?.mailboxes ?? []}
+                        savedContact={savedContact!}
                         contact={contact}
-                        mailboxBlock={savedContact ? mailboxBlock : undefined}
+                        mailboxBlock={mailboxBlock}
                         onDraftSaved={(engagement) => {
                           updateEngagementCache(engagement, '邮件草稿已保存。');
                         }}
                         onSent={() => {
                           setComposing(false);
-                          refresh('邮件已加入发送队列，可在下方查看发送结果。');
+                          refresh(
+                            '邮件已加入发送队列，可在下方查看或取消排期。',
+                          );
                         }}
                       />
                     )}
@@ -596,8 +601,8 @@ function Compose({
   base,
   creator,
   admin,
-  recipients,
   mailboxes,
+  savedContact,
   contact,
   mailboxBlock,
   onDraftSaved,
@@ -606,24 +611,22 @@ function Compose({
   base: string;
   creator: Creator;
   admin: boolean;
-  recipients: string[];
   mailboxes: OutreachMailboxItem[];
+  savedContact: string;
   contact?: string;
   mailboxBlock?: string;
   onDraftSaved: (record: CreatorEngagement) => void;
   onSent: () => void;
 }) {
   const [key, setKey] = useState(() => crypto.randomUUID());
-  const [testMode, setTestMode] = useState(false);
-  const formal = !!contact && (!recipients.length || !testMode);
-  const canSend = formal || recipients.length > 0;
+  const canSend = !!contact;
   const [selectedMailbox, setSelectedMailbox] = useState('');
   const sendableMailboxes = mailboxes.filter(
     (item) =>
       item.enabled &&
       item.status === 'connected' &&
       !item.paused &&
-      (!formal || item.dailyLimit > 0),
+      item.dailyLimit > 0,
   );
   const [automatic, setAutomatic] = useState(false);
   const [scheduleMode, setScheduleMode] = useState<
@@ -686,10 +689,10 @@ function Compose({
             : undefined,
         templateId:
           mode === 'template' && selection !== 'random' ? selection : undefined,
-        confirmed: formal && input.get('approve') === 'on',
-        scheduleMode: formal ? scheduleMode : 'immediate',
+        confirmed: canSend && input.get('approve') === 'on',
+        scheduleMode,
         followupPlan:
-          formal && automatic
+          canSend && automatic
             ? {
                 mode: 'eastern_random' as const,
                 first: input.get('first'),
@@ -762,48 +765,13 @@ function Compose({
       )}
 
       <div className="flex flex-wrap items-center justify-between gap-2">
-        {formal && contact ? (
-          <div className="text-xs">
-            <span className="text-muted-foreground">收件人：</span>
-            <span className="font-medium break-all text-foreground">
-              {contact}
-            </span>
-            <input type="hidden" name="recipient" value={contact} />
-          </div>
-        ) : recipients.length > 0 ? (
-          <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
-            <label
-              className="shrink-0 text-xs font-medium"
-              htmlFor="outreach-recipient"
-            >
-              测试收件人
-            </label>
-            <select
-              className="h-8 min-w-48 flex-1 rounded-md border border-input bg-card px-2.5 text-xs"
-              required
-              name="recipient"
-              id="outreach-recipient"
-              defaultValue=""
-            >
-              <option value="">请选择测试收件地址</option>
-              {recipients.map((recipient) => (
-                <option key={recipient}>{recipient}</option>
-              ))}
-            </select>
-          </div>
-        ) : null}
-
-        {contact && recipients.length > 0 && (
-          <label className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-            <input
-              type="checkbox"
-              checked={testMode}
-              onChange={(event) => setTestMode(event.target.checked)}
-              disabled={send.isPending}
-            />
-            改为发测试邮件
-          </label>
-        )}
+        <div className="text-xs">
+          <span className="text-muted-foreground">收件人：</span>
+          <span className="font-medium break-all text-foreground">
+            {savedContact}
+          </span>
+          <input type="hidden" name="recipient" value={savedContact} />
+        </div>
       </div>
 
       {sendableMailboxes.length > 0 && (
@@ -1022,7 +990,7 @@ function Compose({
         </>
       )}
 
-      {formal && contact && (
+      {contact && (
         <div className="space-y-1.5 rounded-md border bg-card px-3 py-2">
           <div className="flex flex-wrap items-center justify-between gap-2">
             <span className="text-xs font-medium">发送时间</span>
@@ -1063,7 +1031,7 @@ function Compose({
         </div>
       )}
 
-      {admin && formal && contact && (
+      {admin && contact && (
         <details className="rounded-md border bg-card px-3 py-2">
           <summary className="cursor-pointer text-xs font-medium">
             自动跟进设置（可选）
@@ -1100,7 +1068,7 @@ function Compose({
         </details>
       )}
 
-      {formal && contact && (
+      {contact && (
         <label className="flex items-center gap-2 text-xs">
           <input type="checkbox" name="approve" required />
           我已确认收件人地址与邮件内容无误
@@ -1117,13 +1085,11 @@ function Compose({
         <Button type="submit" size="sm" disabled={!readyToSend}>
           {send.isPending
             ? '发送中…'
-            : formal
+            : canSend
               ? scheduleMode === 'eastern_random'
                 ? '确认按美东时段随机发送'
                 : '确认立即发送正式邀约'
-              : canSend
-                ? '提交测试发信'
-                : '暂不可发送'}
+              : '暂不可发送'}
         </Button>
         {mode === 'custom' && (
           <Button
@@ -1161,7 +1127,13 @@ function MailRecord({
   onChange: (message: string) => void;
 }) {
   const [action, setAction] = useState<
-    'followup' | 'unsubscribe' | 'retry' | 'stop-followups'
+    | 'cancel'
+    | 'send-now'
+    | 'followup'
+    | 'unsubscribe'
+    | 'revoke-unsubscribe'
+    | 'retry'
+    | 'stop-followups'
   >();
   const first = followups.find((message) => message.followupStep === 1);
   const second = followups.find((message) => message.followupStep === 2);
@@ -1172,13 +1144,19 @@ function MailRecord({
     onSuccess: (_, { kind }) => {
       setAction(undefined);
       onChange(
-        kind === 'unsubscribe'
-          ? '已登记退订，发件池将停止向此地址发送。'
-          : kind === 'retry'
-            ? '已申请重试，Worker 将重新检查发送条件。'
-            : kind === 'stop-followups'
-              ? '此邀约的自动跟进已停止。'
-              : '已安排同线程跟进。',
+        kind === 'cancel'
+          ? '已取消这封待发邮件，可随时重新换模板或重新排期发送。'
+          : kind === 'send-now'
+            ? '已改为立即发送，Worker 将在约 15 秒内发出。'
+            : kind === 'unsubscribe'
+              ? '已登记退订，发件池将停止向此地址发送。'
+              : kind === 'revoke-unsubscribe'
+                ? '已撤销退订。仍在队列中的邮件会按原计划处理。'
+                : kind === 'retry'
+                  ? '已申请重试，Worker 将重新检查发送条件。'
+                  : kind === 'stop-followups'
+                    ? '此邀约的自动跟进已停止。'
+                    : '已安排同线程跟进。',
       );
     },
   });
@@ -1195,13 +1173,15 @@ function MailRecord({
       },
     });
   }
-  const showRetry = admin && currentMailbox && mail.status === 'failed';
+  const showRetry =
+    admin && currentMailbox && mail.status === 'failed' && !mail.unsubscribed;
   return (
     <article className="min-w-0 space-y-2 rounded-md border p-3 text-[13px]">
       <div className="flex flex-wrap items-center gap-2">
         <Badge variant={mailStatus[mail.status][1]}>
           {mailStatus[mail.status][0]}
         </Badge>
+        {mail.unsubscribed && <Badge variant="neutral">收件人已退订</Badge>}
         {mail.parentId && (
           <Badge variant="info">第 {mail.followupStep} 次跟进</Badge>
         )}
@@ -1245,6 +1225,25 @@ function MailRecord({
       ))}
       {writable && (
         <div className="flex flex-wrap gap-2">
+          {mail.status === 'queued' && (
+            <>
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() => setAction('send-now')}
+              >
+                立即发送
+              </Button>
+              <Button
+                variant="outline"
+                size="sm"
+                className="text-status-danger-fg hover:text-status-danger-fg"
+                onClick={() => setAction('cancel')}
+              >
+                取消发送
+              </Button>
+            </>
+          )}
           {admin &&
             mail.automaticFollowups &&
             !mail.followupsStoppedAt &&
@@ -1262,6 +1261,7 @@ function MailRecord({
             !mail.automaticFollowups &&
             currentMailbox &&
             mail.status === 'sent' &&
+            !mail.unsubscribed &&
             nextStep !== null &&
             !replies.length && (
               <Button
@@ -1272,15 +1272,21 @@ function MailRecord({
                 安排第 {nextStep} 次跟进
               </Button>
             )}
-          {!mail.parentId && (
-            <Button
-              variant="outline"
-              size="sm"
-              onClick={() => setAction('unsubscribe')}
-            >
-              登记退订
-            </Button>
-          )}
+          {!mail.parentId &&
+            (mail.status !== 'queued' || mail.unsubscribed) &&
+            (!mail.unsubscribed || admin) && (
+              <Button
+                variant="outline"
+                size="sm"
+                onClick={() =>
+                  setAction(
+                    mail.unsubscribed ? 'revoke-unsubscribe' : 'unsubscribe',
+                  )
+                }
+              >
+                {mail.unsubscribed ? '撤销退订' : '登记退订'}
+              </Button>
+            )}
           {showRetry && (
             <Button
               variant="outline"
@@ -1340,20 +1346,39 @@ function MailRecord({
           </div>
         </div>
       )}
-      {(action === 'unsubscribe' || action === 'retry') && (
+      {(action === 'cancel' ||
+        action === 'send-now' ||
+        action === 'unsubscribe' ||
+        action === 'revoke-unsubscribe' ||
+        action === 'retry') && (
         <div className="space-y-2">
           <p className="text-xs text-muted-foreground">
-            {action === 'unsubscribe'
-              ? '退订后将停止向此地址发送所有建联邮件。'
-              : 'Worker 将复查权限、回复和退订后重试。'}
+            {action === 'cancel'
+              ? '取消后这封待发邮件不会发出，该创作者会自动回到「待首封」状态，可随时换模板或重新排期。'
+              : action === 'send-now'
+                ? '将计划发送时间改为现在，Worker 将在约 15 秒内立即发出。'
+                : action === 'unsubscribe'
+                  ? '退订后将停止向此地址发送所有建联邮件。'
+                  : action === 'revoke-unsubscribe'
+                    ? `撤销后，整个发件池都可向 ${mail.recipient} 发信。仍在队列中的邮件可能按原计划发出。`
+                    : 'Worker 将复查权限、回复和退订后重试。'}
           </p>
           <div className="flex flex-wrap gap-2">
             <Button
               size="sm"
+              variant={action === 'cancel' ? 'destructive' : 'default'}
               disabled={operation.isPending}
               onClick={() => operation.mutate({ kind: action, body: {} })}
             >
-              {action === 'unsubscribe' ? '确认退订' : '确认重试'}
+              {action === 'cancel'
+                ? '确认取消发送'
+                : action === 'send-now'
+                  ? '确认立即发送'
+                  : action === 'unsubscribe'
+                    ? '确认退订'
+                    : action === 'revoke-unsubscribe'
+                      ? '确认撤销退订'
+                      : '确认重试'}
             </Button>
             <Button
               size="sm"
