@@ -253,6 +253,13 @@
       "when": 1796290823841,
       "tag": "0035_youtube_discovery_budget",
       "breakpoints": true
+    },
+    {
+      "idx": 36,
+      "version": "7",
+      "when": 1796311093601,
+      "tag": "0036_abandoned_giant_man",
+      "breakpoints": true
     }
   ]
 }

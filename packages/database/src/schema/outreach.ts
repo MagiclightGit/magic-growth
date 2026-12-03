@@ -171,6 +171,7 @@ export const messages = pgTable(
     followupsStoppedAt: time('followups_stopped_at'),
     creatorOutreach: boolean('creator_outreach').notNull().default(false),
     mailbox: text('mailbox').notNull(),
+    autoMailbox: boolean('auto_mailbox').notNull().default(false),
     provider: text('provider')
       .$type<OutreachProvider>()
       .notNull()
