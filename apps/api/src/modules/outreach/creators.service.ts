@@ -22,6 +22,7 @@ import {
   type CsvRow,
   type CreatorEngagement,
   type YouTubeSource,
+  youtubeEmailTarget,
 } from '@guangmo/contracts';
 import type { z } from 'zod';
 import { DatabaseService } from '../../platform/database.module.js';
@@ -59,6 +60,10 @@ export class CreatorsService {
 
   async summary(product: string): Promise<CreatorPoolSummary> {
     const db = this.database.db;
+    const dailyEmailGoal =
+      product === 'MagicTattoo'
+        ? youtubeEmailTarget(process.env.YOUTUBE_DISCOVERY_EMAIL_TARGET)
+        : 0;
     const since = sql`date_trunc('day', now(), 'Asia/Shanghai')`;
     const hasContactExpr = sql`coalesce(nullif(${creators.engagement}->'contact'->>'email', ''), nullif(${creators.email}, '')) is not null`;
     const contactedExpr = sql`exists (
@@ -67,6 +72,7 @@ export class CreatorsService {
         and m.creator_id = ${creators.id}
         and m.creator_outreach = true
         and m.parent_id is null
+        and m.status in ('queued', 'sending', 'sent', 'uncertain')
     )`;
     const { rows } = await db.execute<CreatorPoolSummary>(sql`
       select
@@ -80,8 +86,12 @@ export class CreatorsService {
           where product = ${product} and deleted_at is null and not (${hasContactExpr})) as "missingEmail",
         (select count(*)::int from ${creators}
           where product = ${product} and deleted_at is null and ${hasContactExpr} and created_at >= ${since}) as "todayWithEmail",
-        coalesce((select sum((settings->>'limit')::int)::int from ${outreach.discoveryRules}
-          where product = ${product} and (settings->>'enabled')::boolean = true), 0) as "dailyEmailGoal"
+        ${
+          dailyEmailGoal > 0
+            ? sql`${dailyEmailGoal}::int`
+            : sql`coalesce((select sum((settings->>'limit')::int)::int from ${outreach.discoveryRules}
+            where product = ${product} and (settings->>'enabled')::boolean = true), 0)`
+        } as "dailyEmailGoal"
     `);
     return (
       rows[0] ?? {
@@ -114,6 +124,7 @@ export class CreatorsService {
         and m.creator_id = ${creators.id}
         and m.creator_outreach = true
         and m.parent_id is null
+        and m.status in ('queued', 'sending', 'sent', 'uncertain')
       order by m.created_at desc
       limit 1
     ), 'unsent')`;
@@ -123,11 +134,13 @@ export class CreatorsService {
         and m.creator_id = ${creators.id}
         and m.creator_outreach = true
         and m.parent_id is null
+        and m.status in ('queued', 'sending', 'sent', 'uncertain')
     )`;
     return db
       .select({
         ...creatorFields,
         email: resolvedEmail,
+        unsubscribed: sql<boolean>`exists (select 1 from ${outreach.unsubscribes} where ${outreach.unsubscribes.recipient} = ${resolvedEmail})`,
         hasContact: sql<boolean>`${hasContact}`,
         outreachState,
       })

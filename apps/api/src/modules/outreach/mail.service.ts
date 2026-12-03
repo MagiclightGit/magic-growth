@@ -8,8 +8,23 @@ import {
 } from '@nestjs/common';
 import { randomInt, randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { and, asc, desc, eq, inArray, isNull, or, sql } from 'drizzle-orm';
-import { auth, encryptMailboxCredentials, outreach } from '@guangmo/database';
+import {
+  and,
+  asc,
+  desc,
+  eq,
+  getTableColumns,
+  inArray,
+  isNull,
+  or,
+  sql,
+} from 'drizzle-orm';
+import {
+  auth,
+  encryptMailboxCredentials,
+  growth,
+  outreach,
+} from '@guangmo/database';
 import {
   outreachMailConfig,
   pickRandomEasternSendTime,
@@ -25,6 +40,7 @@ import {
   type ReplyCategory,
   type outreachFollowupInput,
   type outreachSendInput,
+  youtubeEmailTarget,
 } from '@guangmo/contracts';
 import type { z } from 'zod';
 import { env } from '../../config/env.js';
@@ -565,7 +581,10 @@ export class MailService {
       .where(and(eq(creators.product, product), eq(creators.id, creatorId)));
     if (!creator) throw new NotFoundException('创作者记录不存在');
     const rows = await db
-      .select()
+      .select({
+        ...getTableColumns(messages),
+        unsubscribed: sql<boolean>`exists (select 1 from ${unsubscribes} where ${unsubscribes.recipient} = ${messages.recipient})`,
+      })
       .from(messages)
       .where(
         and(eq(messages.product, product), eq(messages.creatorId, creatorId)),
@@ -585,8 +604,16 @@ export class MailService {
         and(eq(messages.product, product), eq(messages.creatorId, creatorId)),
       )
       .orderBy(asc(replies.receivedAt));
+    const contact = creator.engagement?.contact?.email || creator.email;
+    const [suppression] = contact
+      ? await db
+          .select({ recipient: unsubscribes.recipient })
+          .from(unsubscribes)
+          .where(eq(unsubscribes.recipient, contact))
+          .limit(1)
+      : [];
     return {
-      creator,
+      creator: { ...creator, unsubscribed: Boolean(suppression) },
       messages: rows.map(
         ({
           id,
@@ -597,6 +624,7 @@ export class MailService {
           followupsStoppedAt,
           mailbox,
           recipient,
+          unsubscribed,
           subject,
           body,
           status,
@@ -618,6 +646,7 @@ export class MailService {
           followupsStoppedAt,
           mailbox,
           recipient,
+          unsubscribed,
           subject,
           body,
           status,
@@ -638,6 +667,10 @@ export class MailService {
 
   async today(product: string, actorId: string) {
     const since = sql`date_trunc('day', now(), 'Asia/Shanghai')`;
+    const dailyEmailGoal =
+      product === 'MagicTattoo'
+        ? youtubeEmailTarget(process.env.YOUTUBE_DISCOVERY_EMAIL_TARGET)
+        : 0;
     const hasContactExpr = sql`coalesce(nullif(${creators.engagement}->'contact'->>'email', ''), nullif(${creators.email}, '')) is not null`;
     const contactedExpr = sql`exists (
       select 1 from ${messages} m
@@ -645,6 +678,7 @@ export class MailService {
         and m.creator_id = ${creators.id}
         and m.creator_outreach = true
         and m.parent_id is null
+        and m.status in ('queued', 'sending', 'sent', 'uncertain')
     )`;
     const { rows } = await this.database.db.execute<{
       newCreators: number;
@@ -662,7 +696,11 @@ export class MailService {
       select
         (select count(*)::int from ${creators} where product = ${product} and deleted_at is null and created_at >= ${since}) as "newCreators",
         (select count(*)::int from ${creators} where product = ${product} and deleted_at is null and ${hasContactExpr} and created_at >= ${since}) as "newCreatorsWithEmail",
-        coalesce((select sum((settings->>'limit')::int)::int from ${outreach.discoveryRules} where product = ${product} and (settings->>'enabled')::boolean = true), 0) as "dailyEmailGoal",
+        ${
+          dailyEmailGoal > 0
+            ? sql`${dailyEmailGoal}::int`
+            : sql`coalesce((select sum((settings->>'limit')::int)::int from ${outreach.discoveryRules} where product = ${product} and (settings->>'enabled')::boolean = true), 0)`
+        } as "dailyEmailGoal",
         (select count(*)::int from ${creators} where product = ${product} and deleted_at is null and ${hasContactExpr} and not (${contactedExpr})) as "readyToSend",
         (select count(*)::int from ${creators} where product = ${product} and deleted_at is null and not (${hasContactExpr})) as "missingEmail",
         (select count(*)::int from ${messages} where product = ${product} and sent_at >= ${since}) as "sent",
@@ -1020,17 +1058,29 @@ export class MailService {
           .limit(1);
         if (suppression) throw new ConflictException('此联系人已退订');
         const [previous] = await tx
-          .select({ id: messages.id })
+          .select({ id: messages.id, status: messages.status })
           .from(messages)
           .where(
             and(
               eq(messages.recipient, mail.recipient),
               eq(messages.creatorOutreach, true),
               isNull(messages.parentId),
+              inArray(messages.status, [
+                'queued',
+                'sending',
+                'sent',
+                'uncertain',
+              ]),
             ),
           )
           .limit(1);
-        if (previous) throw new ConflictException('此商务邮箱已有正式邀约记录');
+        if (previous) {
+          throw new ConflictException(
+            previous.status === 'queued'
+              ? '该邮箱已有待发排期邮件，可先在创作者详情中点「取消发送」或「立即发送」'
+              : '此商务邮箱已发送过正式邀约',
+          );
+        }
       }
       const sendAt =
         confirmed && scheduleMode === 'eastern_random'
@@ -1269,6 +1319,88 @@ export class MailService {
         .onConflictDoNothing();
     });
     return { unsubscribed: true };
+  }
+
+  async cancel(product: string, id: string, actorId: string) {
+    return this.database.db.transaction(async (tx) => {
+      const condition = and(eq(messages.product, product), eq(messages.id, id));
+      const [mail] = await tx
+        .select()
+        .from(messages)
+        .where(condition)
+        .for('update');
+      if (!mail) throw new NotFoundException('邮件记录不存在');
+      if (mail.status !== 'queued') {
+        throw new ConflictException('仅待处理的排期邮件可以取消发送');
+      }
+      await tx
+        .update(messages)
+        .set({
+          status: 'stopped',
+          error: '已手动取消发送',
+          retryApproved: false,
+        })
+        .where(condition);
+      await tx.insert(growth.auditLog).values({
+        actorId,
+        objectId: id,
+        action: 'outreach.message.cancel',
+        details: { product, recipient: mail.recipient, mailbox: mail.mailbox },
+      });
+      return { canceled: true };
+    });
+  }
+
+  async sendNow(product: string, id: string, actorId: string) {
+    return this.database.db.transaction(async (tx) => {
+      const condition = and(eq(messages.product, product), eq(messages.id, id));
+      const [mail] = await tx
+        .select()
+        .from(messages)
+        .where(condition)
+        .for('update');
+      if (!mail) throw new NotFoundException('邮件记录不存在');
+      if (mail.status !== 'queued') {
+        throw new ConflictException('仅待处理的排期邮件可以改为立即发送');
+      }
+      const now = new Date();
+      await tx
+        .update(messages)
+        .set({
+          sendAt: now,
+          error: null,
+        })
+        .where(condition);
+      await tx.insert(growth.auditLog).values({
+        actorId,
+        objectId: id,
+        action: 'outreach.message.send_now',
+        details: { product, recipient: mail.recipient, mailbox: mail.mailbox },
+      });
+      return { sendAt: now.toISOString() };
+    });
+  }
+
+  async revokeUnsubscribe(product: string, id: string, actorId: string) {
+    return this.database.db.transaction(async (tx) => {
+      const [mail] = await tx
+        .select({ recipient: messages.recipient })
+        .from(messages)
+        .where(and(eq(messages.product, product), eq(messages.id, id)));
+      if (!mail) throw new NotFoundException('邮件记录不存在');
+      const removed = await tx
+        .delete(unsubscribes)
+        .where(eq(unsubscribes.recipient, mail.recipient))
+        .returning({ mailbox: unsubscribes.mailbox });
+      if (removed.length)
+        await tx.insert(growth.auditLog).values({
+          actorId,
+          objectId: id,
+          action: 'outreach.unsubscribe.revoke',
+          details: { product, recipient: mail.recipient },
+        });
+      return { unsubscribed: false };
+    });
   }
 
   async stopFollowups(product: string, id: string) {

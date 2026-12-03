@@ -1,4 +1,4 @@
-import { useState, type FormEvent } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { Link, useSearchParams } from 'react-router';
 import {
   useInfiniteQuery,
@@ -118,6 +118,7 @@ export default function OutreachPage() {
     getNextPageParam: (page) =>
       page.length === 50 ? page.at(-1)?.id : undefined,
     enabled: !!product && view === 'creators',
+    refetchInterval: 15000,
   });
   const mailbox = useQuery({
     queryKey: ['outreach-mailbox'],
@@ -131,6 +132,26 @@ export default function OutreachPage() {
     enabled: !!product && !!batchId && view === 'creators',
   });
   const client = useQueryClient();
+  useEffect(() => {
+    if (!product) return;
+    const stream = new EventSource(
+      `/api/outreach/${encodeURIComponent(product)}/message-events`,
+    );
+    const refreshMailState = () => {
+      void client.invalidateQueries({
+        queryKey: ['outreach-creators', product],
+      });
+      void client.invalidateQueries({
+        queryKey: ['outreach-creator-summary', base],
+      });
+      void client.invalidateQueries({ queryKey: ['outreach-detail', base] });
+      void client.invalidateQueries({ queryKey: ['outreach-today', base] });
+      void client.invalidateQueries({ queryKey: ['outreach-mailbox'] });
+    };
+    stream.addEventListener('messages-changed', refreshMailState);
+    stream.onopen = refreshMailState;
+    return () => stream.close();
+  }, [base, client, product]);
   function showDetail(key: 'creator' | 'batch', id?: string) {
     const next = new URLSearchParams(params);
     next.delete('batch');
@@ -191,7 +212,10 @@ export default function OutreachPage() {
   });
   const rows = list.data?.pages.flat() ?? [];
   const unsentRowIds = rows
-    .filter((row) => (row.outreachState ?? 'unsent') === 'unsent')
+    .filter(
+      (row) =>
+        !row.unsubscribed && (row.outreachState ?? 'unsent') === 'unsent',
+    )
     .map((row) => row.id);
   const selectedUnsentIds = selectedIds.filter((id) =>
     unsentRowIds.includes(id),
@@ -689,7 +713,8 @@ export default function OutreachPage() {
                       const selectable =
                         writable &&
                         contactTab === 'available' &&
-                        state === 'unsent';
+                        state === 'unsent' &&
+                        !row.unsubscribed;
                       const checked = selectedUnsentIds.includes(row.id);
                       return (
                         <TableRow key={row.id}>
@@ -740,9 +765,13 @@ export default function OutreachPage() {
                           </TableCell>
                           {contactTab === 'available' && (
                             <TableCell>
-                              <Badge variant={outreachStateMeta[state][1]}>
-                                {outreachStateMeta[state][0]}
-                              </Badge>
+                              {row.unsubscribed ? (
+                                <Badge variant="neutral">已退订</Badge>
+                              ) : (
+                                <Badge variant={outreachStateMeta[state][1]}>
+                                  {outreachStateMeta[state][0]}
+                                </Badge>
+                              )}
                             </TableCell>
                           )}
                         </TableRow>

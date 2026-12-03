@@ -59,6 +59,12 @@ export function DiscoveryRules({
         rules: DiscoveryRule[];
         runs: DiscoveryRun[];
         youtubeConfigured: boolean;
+        campaign?: {
+          goal: number;
+          added: number;
+          searches: number;
+          units: number;
+        };
       }>(endpoint),
     refetchInterval: 15000,
   });
@@ -87,13 +93,26 @@ export function DiscoveryRules({
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
           <h2 className="text-sm font-semibold">寻找任务</h2>
-          {summary.data && (
+          {query.data?.campaign ? (
             <p className="text-xs text-muted-foreground tabular-nums">
-              今日已找到有邮箱创作者 {summary.data.todayWithEmail} / 每日目标{' '}
-              {summary.data.dailyEmailGoal} 位 · 当前待首封可发信{' '}
-              {summary.data.readyToSend} 位 · 待补邮箱{' '}
-              {summary.data.missingEmail} 位
+              今日自动新增有邮箱 {query.data.campaign.added} /{' '}
+              {query.data.campaign.goal} 位
+              {query.data.campaign.added >= query.data.campaign.goal
+                ? ' · 已达标'
+                : ''}
+              {' · 自动搜索 '}
+              {query.data.campaign.searches} / 80 次{' · 普通额度预留 '}
+              {query.data.campaign.units} / 8000
             </p>
+          ) : (
+            summary.data && (
+              <p className="text-xs text-muted-foreground tabular-nums">
+                今日已找到有邮箱创作者 {summary.data.todayWithEmail} / 每日目标{' '}
+                {summary.data.dailyEmailGoal} 位 · 当前待首封可发信{' '}
+                {summary.data.readyToSend} 位 · 待补邮箱{' '}
+                {summary.data.missingEmail} 位
+              </p>
+            )
           )}
         </div>
         {writable && (
@@ -232,6 +251,9 @@ export function DiscoveryRules({
                               : ''}
                             新频道 {job.result.found} · 达标{' '}
                             {job.result.matched} · 新增 {job.result.added}
+                            {job.result.stopReason
+                              ? ` · ${job.result.stopReason}`
+                              : ''}
                           </p>
                           {job.result.creatorIds.length > 0 && (
                             <details>

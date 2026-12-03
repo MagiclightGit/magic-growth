@@ -10,6 +10,9 @@ import { env } from '../config/env.js';
 export class DatabaseService implements OnApplicationShutdown {
   private readonly connection = createDatabase(env.DATABASE_URL);
   readonly db = this.connection.db;
+  connect() {
+    return this.connection.pool.connect();
+  }
   async onApplicationShutdown() {
     await this.connection.pool.end();
   }
