@@ -260,6 +260,13 @@
       "when": 1796311093601,
       "tag": "0036_abandoned_giant_man",
       "breakpoints": true
+    },
+    {
+      "idx": 37,
+      "version": "7",
+      "when": 1796352449088,
+      "tag": "0037_curly_orphan",
+      "breakpoints": true
     }
   ]
 }
