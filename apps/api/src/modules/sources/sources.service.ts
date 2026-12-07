@@ -5,10 +5,15 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import { and, desc, eq, gte, inArray, isNull, lt, sql } from 'drizzle-orm';
 import {
   canonicalizeUrl,
+  trendBatchWindow,
+  trendKeywordKey,
+  trendPeriods,
+  trendPeriodLabels,
   type FeedSourceInput,
+  type TrendRecommendation,
   type TrendsSourceInput,
 } from '@guangmo/contracts';
 import { collection, growth, requestCollectionRun } from '@guangmo/database';
@@ -24,13 +29,14 @@ export class SourcesService {
     @Inject(ProductAccess) private readonly access: ProductAccess,
   ) {}
 
-  async list(kind: 'feed' | 'trends' = 'feed') {
+  async list(kind: 'feed' | 'trends' = 'feed', product?: string) {
     const sources = await this.database.db
       .select()
       .from(feedSources)
       .where(
         and(
           this.access.condition(feedSources.product),
+          product ? eq(feedSources.product, product) : undefined,
           kind === 'feed'
             ? isNull(feedSources.trendsKeyword)
             : sql`${feedSources.trendsKeyword} is not null`,
@@ -109,9 +115,95 @@ export class SourcesService {
 
   async trends(product: string) {
     await this.access.require(product);
+    const { day, start, end } = trendBatchWindow();
+    const rows = await this.database.db
+      .select({ run: collectionRuns, source: feedSources })
+      .from(collectionRuns)
+      .innerJoin(feedSources, eq(feedSources.id, collectionRuns.sourceId))
+      .where(
+        and(
+          eq(feedSources.product, product),
+          sql`${feedSources.trendsKeyword} is not null`,
+          gte(collectionRuns.createdAt, start),
+          lt(collectionRuns.createdAt, end),
+        ),
+      );
+    const published = rows.flatMap(
+      ({ run }) => run.trends?.publication?.entries ?? [],
+    );
+    const candidateTable = growth.intelligenceCandidates;
+    const candidates = published.length
+      ? await this.database.db
+          .select({
+            id: candidateTable.id,
+            status: candidateTable.status,
+          })
+          .from(candidateTable)
+          .where(
+            and(
+              inArray(
+                candidateTable.id,
+                published.map(({ candidateId }) => candidateId),
+              ),
+              sql`${candidateTable.payload}->>'product' = ${product}`,
+            ),
+          )
+      : [];
+    const statuses = new Map(candidates.map(({ id, status }) => [id, status]));
+    const recommendations: TrendRecommendation[] = [];
+    for (const { run, source } of rows) {
+      const snapshot = run.trends;
+      if (
+        snapshot?.analysis?.status !== 'succeeded' ||
+        snapshot.publication?.day !== day
+      )
+        continue;
+      const { result } = snapshot.analysis;
+      for (const entry of snapshot.publication.entries) {
+        const status = statuses.get(entry.candidateId);
+        const opportunity = result.opportunities.find(
+          ({ query }) => query === entry.query,
+        );
+        if (!status || !opportunity) continue;
+        for (const period of trendPeriods) {
+          const series = snapshot.periods?.[period];
+          if (series?.status !== 'succeeded') continue;
+          const signal = series.data.rising.find(
+            ({ query }) =>
+              trendKeywordKey(query) === trendKeywordKey(entry.query),
+          );
+          if (!signal) continue;
+          recommendations.push({
+            opportunity,
+            evidence: result.evidence,
+            ...entry,
+            status,
+            market: source.market,
+            seed: source.trendsKeyword ?? '',
+            trendUrl: series.url,
+            signal: `${trendPeriodLabels[period]} · ${signal.label}`,
+          });
+          break;
+        }
+      }
+    }
     return {
       configured: Boolean(process.env.APIFY_TOKEN?.trim()),
-      sources: await this.list('trends'),
+      sources: await this.list('trends', product),
+      batch: {
+        day,
+        running: rows.some(
+          ({ run }) =>
+            ['queued', 'running'].includes(run.status) ||
+            (run.trends?.analysis?.status === 'succeeded' &&
+              !run.trends.publication),
+        ),
+        failed: rows.filter(({ run }) => run.status === 'failed').length,
+        published: rows.some(({ run }) => run.trends?.publication?.day === day),
+        recommendations: recommendations.sort(
+          (left, right) => left.rank - right.rank,
+        ),
+      },
     };
   }
 

@@ -1,5 +1,17 @@
 import { z } from 'zod';
-import type { TrendsSnapshot } from '@guangmo/contracts';
+import {
+  trendPeriods,
+  type TrendPeriod,
+  type TrendSeries,
+  type TrendsSnapshot,
+} from '@guangmo/contracts';
+
+const ranges: Record<TrendPeriod, string> = {
+  '7d': 'now 7-d',
+  '90d': 'today 3-m',
+  '12m': 'today 12-m',
+  '5y': 'today 5-y',
+};
 
 const actor = 'apify~google-trends-scraper';
 const responseSchema = z
@@ -27,10 +39,11 @@ const responseSchema = z
   )
   .length(1);
 
-export async function collectApifyTrends(
+async function collectPeriod(
   keyword: string,
   market: string,
-): Promise<TrendsSnapshot> {
+  period: TrendPeriod,
+): Promise<TrendSeries> {
   const token = process.env.APIFY_TOKEN?.trim();
   if (!token) throw new Error('来源 Apify 尚未配置');
   const parameters = new URLSearchParams({
@@ -52,7 +65,7 @@ export async function collectApifyTrends(
         searchTerms: [keyword],
         geo: market === 'UK' ? 'GB' : 'US',
         isMultiple: false,
-        timeRange: 'today 3-m',
+        timeRange: period === '12m' ? '' : ranges[period],
       }),
     },
   ).catch(() => {
@@ -94,5 +107,44 @@ export async function collectApifyTrends(
       query,
       label: formattedValue,
     })),
+  };
+}
+
+export async function collectApifyTrends(
+  keyword: string,
+  market: string,
+): Promise<TrendsSnapshot> {
+  const periods: NonNullable<TrendsSnapshot['periods']> = Object.create(null);
+  for (const period of trendPeriods) {
+    const url =
+      'https://trends.google.com/trends/explore?' +
+      new URLSearchParams({
+        q: keyword,
+        geo: market === 'UK' ? 'GB' : 'US',
+        date: ranges[period],
+      });
+    try {
+      periods[period] = {
+        url,
+        status: 'succeeded',
+        data: await collectPeriod(keyword, market, period),
+      };
+    } catch (error) {
+      periods[period] = {
+        url,
+        status: 'failed',
+        reason:
+          error instanceof Error && error.message.startsWith('来源')
+            ? error.message
+            : '趋势数据读取失败',
+      };
+    }
+  }
+  const baseline = periods['90d'];
+  return {
+    ...(baseline.status === 'succeeded'
+      ? baseline.data
+      : { points: [], rising: [] }),
+    periods,
   };
 }

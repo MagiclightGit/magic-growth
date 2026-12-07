@@ -194,6 +194,10 @@ export {
 export { compactFollowUpHistory, followUpHistory } from './follow-up.js';
 export { collectFeed } from './feed.js';
 export {
+  analyzeTrendOpportunities,
+  validateTrendOpportunities,
+} from './trend-opportunity.js';
+export {
   generateStudioScript,
   runStudioQualityChecks,
   scriptSimilarity,

@@ -47,15 +47,18 @@ export default function StudioRulesPage() {
   const targetProduct = product || active[0]?.id || '';
   const [params, setParams] = useSearchParams();
   const requestedView = params.get('view');
-  const view =
-    requestedView === 'rules' || requestedView === 'collection'
-      ? requestedView
-      : 'events';
   const client = useQueryClient();
   const member = useQuery(memberQuery);
   const writable =
     canWrite(member.data?.role ?? 'viewer') &&
     active.some((item) => item.id === targetProduct);
+  const canManageSources = writable && member.data?.role === 'admin';
+  const view =
+    requestedView === 'rules' ||
+    requestedView === 'events' ||
+    (requestedView === 'sources' && canManageSources)
+      ? requestedView
+      : 'collection';
 
   const ruleQuery = useQuery({
     queryKey: ['studio-rule-current', targetProduct],
@@ -223,7 +226,7 @@ export default function StudioRulesPage() {
     <>
       <PageHeading
         title="热点工作台"
-        description="查看热点证据、跟踪采集进度和调整视频热度规则。"
+        description="查看每日机会及其依据。"
         action={
           view === 'events' &&
           writable && (
@@ -244,37 +247,41 @@ export default function StudioRulesPage() {
       >
         {(
           [
+            ['collection', '机会推荐'],
             ['events', '热点事件'],
-            ['collection', '采集与候选'],
             ['rules', '热度规则'],
+            ['sources', '数据源管理'],
           ] as const
-        ).map(([id, label]) => (
-          <button
-            key={id}
-            type="button"
-            aria-current={view === id ? 'page' : undefined}
-            className={`border-b-2 px-3 py-2 text-sm ${view === id ? 'border-primary font-medium text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
-            onClick={() => {
-              const next = new URLSearchParams(params);
-              next.set('product', targetProduct);
-              if (id === 'events') next.delete('view');
-              else next.set('view', id);
-              setParams(next);
-            }}
-          >
-            {label}
-          </button>
-        ))}
+        )
+          .filter(([id]) => id !== 'sources' || canManageSources)
+          .map(([id, label]) => (
+            <button
+              key={id}
+              type="button"
+              aria-current={view === id ? 'page' : undefined}
+              className={`border-b-2 px-3 py-2 text-sm ${view === id ? 'border-primary font-medium text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
+              onClick={() => {
+                const next = new URLSearchParams(params);
+                next.set('product', targetProduct);
+                if (id === 'collection') next.delete('view');
+                else next.set('view', id);
+                setParams(next);
+              }}
+            >
+              {label}
+            </button>
+          ))}
       </nav>
 
-      {view === 'collection' && (
+      {(view === 'collection' || view === 'sources') && (
         <div className="space-y-3">
           <TrendsCollection
-            key={targetProduct}
+            key={targetProduct + ':' + view}
             product={targetProduct}
             writable={writable}
+            manage={view === 'sources'}
           />
-          <FeedSources productScope={targetProduct} />
+          {view === 'sources' && <FeedSources productScope={targetProduct} />}
         </div>
       )}
 
@@ -625,9 +632,9 @@ export default function StudioRulesPage() {
             </div>
             <Button variant="outline" size="sm" asChild>
               <Link
-                to={`/studio/rules?${new URLSearchParams({ product: targetProduct, view: 'collection' })}`}
+                to={`/studio/rules?${new URLSearchParams({ product: targetProduct, view: canManageSources ? 'sources' : 'collection' })}`}
               >
-                查看采集状态
+                {canManageSources ? '查看采集状态' : '查看机会推荐'}
               </Link>
             </Button>
           </div>

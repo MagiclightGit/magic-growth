@@ -4,6 +4,7 @@ import { collectFeed } from '@guangmo/agent';
 import { candidateInput, canonicalizeUrl, webUrl } from '@guangmo/contracts';
 import {
   auth,
+  catalog,
   canAccessProduct,
   collection,
   growth,
@@ -11,7 +12,8 @@ import {
   type Database,
 } from '@guangmo/database';
 import { collectApifyTrends } from './apify-trends.js';
-import type { ResearchJob } from './research.js';
+import type { ModelConfig, ResearchJob } from './research.js';
+import { analyzeCollectionTrends, publishTrendBatches } from './trend-batch.js';
 
 const { feedSources, collectionRuns } = collection;
 const active = inArray(collectionRuns.status, ['queued', 'running']);
@@ -66,6 +68,7 @@ export async function reconcileCollection(
     else if (await job.isFailed())
       await failCollection(db, run.id, true, new Error(job.failedReason));
   }
+  await publishTrendBatches(db);
 }
 
 export async function executeCollection(
@@ -73,6 +76,7 @@ export async function executeCollection(
   id: string,
   attempt: number,
   readFeed = collectFeed,
+  model: ModelConfig = {},
 ) {
   const [run] = await db
     .update(collectionRuns)
@@ -92,8 +96,44 @@ export async function executeCollection(
     throw new Error('来源已暂停或采集权限已变更');
 
   const trends = source.trendsKeyword
-    ? await collectApifyTrends(source.trendsKeyword, source.market)
+    ? run.trends?.periods
+      ? run.trends
+      : await collectApifyTrends(source.trendsKeyword, source.market)
     : null;
+  if (
+    trends &&
+    trends.periods &&
+    !Object.values(trends.periods).some(
+      (period) => period.status === 'succeeded',
+    )
+  ) {
+    await db
+      .update(collectionRuns)
+      .set({ trends })
+      .where(and(eq(collectionRuns.id, id), active));
+    throw new Error('来源 Google Trends 的四个周期均采集失败');
+  }
+  if (
+    trends &&
+    source.trendsKeyword &&
+    (!trends.analysis || trends.analysis.status === 'running')
+  ) {
+    await db
+      .update(collectionRuns)
+      .set({ trends: { ...trends, analysis: { status: 'running' } } })
+      .where(and(eq(collectionRuns.id, id), active));
+    const [product] = await db
+      .select()
+      .from(catalog.products)
+      .where(eq(catalog.products.id, source.product));
+    trends.analysis = await analyzeCollectionTrends(
+      trends,
+      source.trendsKeyword,
+      source.market,
+      product,
+      model,
+    );
+  }
   const signal = AbortSignal.timeout(25000);
   const feed = trends
     ? null
@@ -156,33 +196,6 @@ export async function executeCollection(
         status: evidence.length >= 5 ? 'pending' : 'needs_evidence',
       });
     }
-    for (const item of trends?.rising.slice(0, 5) ?? []) {
-      const url = new URL(source.url);
-      url.searchParams.set('q', item.query);
-      const evidence = `Google Trends｜${source.market}｜近 90 天｜种子词「${source.trendsKeyword}」的相关上升词「${item.query}」，来源标记：${item.label}。`;
-      candidates.push({
-        collectionRunId: id,
-        feedItemKey: canonicalizeUrl(url.href.toLowerCase()),
-        status: 'pending',
-        payload: candidateInput.parse({
-          title: item.query.slice(0, 200).padEnd(2, '词'),
-          summary: evidence,
-          product: source.product,
-          market: source.market,
-          vertical: source.vertical,
-          category: source.category,
-          claimType: 'source_claim',
-          publishedAt: null,
-          language: null,
-          tags: ['搜索趋势'],
-          suggestedAction:
-            '确认搜索意图、检查多周期表现，并核对竞品和用户需求。',
-          sources: [
-            { url: source.url, title: 'Google Trends 相关上升词', evidence },
-          ],
-        }),
-      });
-    }
     const fresh = candidates.length
       ? await tx
           .insert(growth.intelligenceCandidates)
@@ -194,21 +207,24 @@ export async function executeCollection(
     await tx
       .update(collectionRuns)
       .set({
-        status: 'succeeded',
+        status: trends?.analysis?.status === 'failed' ? 'failed' : 'succeeded',
         discovered: trends?.rising.length ?? feed?.discovered ?? 0,
         trends,
         added: fresh.length,
         completedAt,
         error:
-          feed && feed.discovered > feed.items.length
-            ? `订阅源共 ${feed.discovered} 条，本轮取得 ${feed.items.length} 条有效记录（最多检查 50 条）。`
-            : null,
+          trends?.analysis?.status === 'failed'
+            ? trends.analysis.reason
+            : feed && feed.discovered > feed.items.length
+              ? `订阅源共 ${feed.discovered} 条，本轮取得 ${feed.items.length} 条有效记录（最多检查 50 条）。`
+              : null,
       })
       .where(eq(collectionRuns.id, id));
-    await tx
-      .update(feedSources)
-      .set({ lastSuccessAt: completedAt })
-      .where(eq(feedSources.id, source.id));
+    if (trends?.analysis?.status !== 'failed')
+      await tx
+        .update(feedSources)
+        .set({ lastSuccessAt: completedAt })
+        .where(eq(feedSources.id, source.id));
   });
 }
 

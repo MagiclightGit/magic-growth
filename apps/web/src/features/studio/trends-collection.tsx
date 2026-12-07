@@ -1,8 +1,21 @@
-import { useState } from 'react';
+import { useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
-import type { FeedSource, TrendsSnapshot } from '@guangmo/contracts';
-import { verticalLabels } from '@guangmo/contracts';
+import type {
+  FeedSource,
+  TrendPeriod,
+  TrendRecommendation,
+  TrendSeries,
+  TrendsSnapshot,
+} from '@guangmo/contracts';
+import {
+  candidateStatus,
+  candidateStatusLabels,
+  trendOpportunityScore,
+  trendPeriods,
+  trendPeriodLabels,
+  verticalLabels,
+} from '@guangmo/contracts';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -17,15 +30,15 @@ const status = {
   succeeded: ['采集完成', 'success'],
 } as const;
 
-function TrendResult({ snapshot }: { snapshot: TrendsSnapshot }) {
+function TrendChart({ series, label }: { series: TrendSeries; label: string }) {
   const [selected, setSelected] = useState<number>();
-  const point = snapshot.points[selected ?? snapshot.points.length - 1];
+  const point = series.points[selected ?? series.points.length - 1];
   return (
     <div className="space-y-3 border-t pt-3">
       {point ? (
         <figure className="min-w-0">
           <figcaption className="flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
-            <span>近 90 天搜索兴趣（0–100）</span>
+            <span>{label}种子词搜索兴趣（0–100）</span>
             <span>
               {dateTime(point.timestamp)} · {point.value ?? '未知'}
             </span>
@@ -34,7 +47,7 @@ function TrendResult({ snapshot }: { snapshot: TrendsSnapshot }) {
             aria-hidden="true"
             className="mt-2 flex h-20 items-end gap-px border-b"
           >
-            {snapshot.points.map((p, i) => (
+            {series.points.map((p, i) => (
               <div
                 key={p.timestamp + i}
                 onPointerEnter={() => setSelected(i)}
@@ -53,7 +66,7 @@ function TrendResult({ snapshot }: { snapshot: TrendsSnapshot }) {
           <details className="mt-2 text-xs">
             <summary className="cursor-pointer">查看数值</summary>
             <ul className="grid max-h-40 grid-cols-2 gap-1 overflow-y-auto p-2 tabular-nums">
-              {snapshot.points.map((p, i) => (
+              {series.points.map((p, i) => (
                 <li key={p.timestamp + i}>
                   {dateTime(p.timestamp)} · {p.value ?? '未知'}
                 </li>
@@ -65,11 +78,11 @@ function TrendResult({ snapshot }: { snapshot: TrendsSnapshot }) {
         <p className="text-sm text-muted-foreground">本次没有历史曲线数据。</p>
       )}
       <h4 className="text-sm font-medium">
-        相关上升词（{snapshot.rising.length}）
+        相关上升词（{series.rising.length}）
       </h4>
-      {snapshot.rising.length ? (
-        <ul className="divide-y rounded-md border">
-          {snapshot.rising.map((item, i) => (
+      {series.rising.length ? (
+        <ul className="max-h-48 divide-y overflow-y-auto rounded-md border">
+          {series.rising.map((item, i) => (
             <li
               className="flex items-start justify-between gap-2 px-2 py-1.5 text-sm"
               key={item.query + i}
@@ -86,12 +99,315 @@ function TrendResult({ snapshot }: { snapshot: TrendsSnapshot }) {
   );
 }
 
+function TrendResult({ snapshot }: { snapshot: TrendsSnapshot }) {
+  const [period, setPeriod] = useState<TrendPeriod>('90d');
+  const series = snapshot.periods?.[period];
+  return (
+    <details className="text-sm">
+      <summary className="cursor-pointer font-medium">
+        查看趋势与相关上升词
+      </summary>
+      {snapshot.periods && (
+        <div className="my-2 flex flex-wrap items-center gap-2">
+          <label className="flex items-center gap-2 text-xs">
+            周期
+            <select
+              className="h-8 rounded-md border bg-card px-2"
+              value={period}
+              onChange={(event) => setPeriod(event.target.value as TrendPeriod)}
+            >
+              {trendPeriods.map((value) => (
+                <option key={value} value={value}>
+                  {trendPeriodLabels[value]}
+                </option>
+              ))}
+            </select>
+          </label>
+          {series && (
+            <a
+              className="text-xs text-primary underline"
+              href={series.url}
+              target="_blank"
+              rel="noreferrer"
+            >
+              查看该周期 Google Trends
+            </a>
+          )}
+          <span className="text-xs text-muted-foreground">
+            指数按各周期归一化。Breakout 可能来自低基数。
+          </span>
+        </div>
+      )}
+      {series?.status === 'failed' ? (
+        <p className="text-sm text-destructive">{series.reason}</p>
+      ) : (
+        <TrendChart
+          key={period}
+          series={series?.data ?? snapshot}
+          label={trendPeriodLabels[period]}
+        />
+      )}
+    </details>
+  );
+}
+
+interface TrendBatch {
+  day: string;
+  running: boolean;
+  failed: number;
+  published: boolean;
+  recommendations: TrendRecommendation[];
+}
+
+const intentLabels = {
+  information: '找信息',
+  tool: '找工具',
+  comparison: '比较方案',
+  purchase: '准备购买',
+};
+
+function OpportunityBar({
+  result,
+  product,
+}: {
+  result: TrendRecommendation;
+  product: string;
+}) {
+  const {
+    opportunity,
+    rank,
+    market,
+    status,
+    candidateId,
+    trendUrl,
+    seed,
+    signal,
+    evidence,
+  } = result;
+  const dialog = useRef<HTMLDialogElement>(null);
+  const titleId = useId();
+  const score = trendOpportunityScore(opportunity);
+  const candidateState = candidateStatus.safeParse(status).data;
+  const findings = [
+    ['搜索需求', opportunity.priority.demand, opportunity.intent],
+    ['竞品缺口', opportunity.priority.gap, opportunity.gap],
+    ['付费可能', opportunity.priority.payment, opportunity.payment],
+  ] as const;
+
+  return (
+    <li className="min-w-0">
+      <button
+        type="button"
+        aria-haspopup="dialog"
+        onClick={() => dialog.current?.showModal()}
+        className="w-full space-y-2 rounded-md px-3 py-3 text-left hover:bg-muted/60 focus-visible:ring-2 focus-visible:ring-ring focus-visible:outline-none"
+      >
+        <span className="flex min-w-0 items-start justify-between gap-3">
+          <span className="min-w-0 space-y-1">
+            <span className="block text-sm font-semibold [overflow-wrap:anywhere]">
+              {rank}. {opportunity.query}
+            </span>
+            <span className="block text-xs text-muted-foreground">
+              {market === 'UK' ? '英国' : '美国'} ·{' '}
+              {intentLabels[opportunity.intent.type]}
+              {candidateState && ` · ${candidateStatusLabels[candidateState]}`}
+            </span>
+          </span>
+          <span className="shrink-0 text-sm font-semibold tabular-nums">
+            {score}
+            <span className="text-xs font-normal text-muted-foreground">
+              {' '}
+              / 15
+            </span>
+          </span>
+        </span>
+        <span
+          aria-hidden="true"
+          className="block h-2 overflow-hidden rounded-sm bg-muted"
+        >
+          <span
+            className="block h-full rounded-sm bg-primary"
+            style={{ width: `${(score / 15) * 100}%` }}
+          />
+        </span>
+        <span className="block text-xs font-medium text-primary">
+          查看结论与数据源
+        </span>
+      </button>
+      <dialog
+        ref={dialog}
+        aria-labelledby={titleId}
+        className="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-xl overflow-y-auto overscroll-contain rounded-lg border bg-card p-0 text-foreground shadow-lg backdrop:bg-black/50 backdrop:overflow-hidden backdrop:overscroll-contain"
+      >
+        <div className="space-y-4 p-4 sm:p-5">
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h1
+                id={titleId}
+                className="text-lg font-semibold [overflow-wrap:anywhere]"
+              >
+                {opportunity.query}
+              </h1>
+              <p className="mt-1 text-sm text-muted-foreground">
+                {opportunity.audience}
+              </p>
+            </div>
+            <form method="dialog">
+              <Button type="submit" variant="outline" size="sm" autoFocus>
+                关闭
+              </Button>
+            </form>
+          </div>
+          <div className="rounded-md border bg-muted/40 p-3 text-sm">
+            <h2 className="font-semibold">Google Trends</h2>
+            <a
+              className="text-primary underline [overflow-wrap:anywhere]"
+              href={trendUrl}
+              target="_blank"
+              rel="noreferrer"
+            >
+              {seed} · {signal}
+            </a>
+          </div>
+          <dl className="divide-y rounded-md border">
+            {findings.map(([label, value, finding]) => (
+              <div key={label} className="space-y-2 p-3 text-sm">
+                <dt className="flex justify-between gap-2 font-semibold">
+                  {label}
+                  <span className="tabular-nums">{value} / 5</span>
+                </dt>
+                <dd className="space-y-2">
+                  <p>{finding.conclusion}</p>
+                  <ul className="flex flex-wrap gap-x-3 gap-y-1 text-xs">
+                    {[...new Set(finding.evidenceIds)].map((id) => {
+                      const source = evidence[id - 1];
+                      return (
+                        source && (
+                          <li key={id} className="min-w-0">
+                            <a
+                              href={source.url}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="text-primary underline [overflow-wrap:anywhere]"
+                            >
+                              {source.title || new URL(source.url).hostname}
+                            </a>
+                          </li>
+                        )
+                      );
+                    })}
+                  </ul>
+                </dd>
+              </div>
+            ))}
+          </dl>
+          <div className="space-y-1 text-sm">
+            <h2 className="font-semibold">建议验证</h2>
+            <p>{opportunity.test.action}</p>
+            <p>
+              <span className="font-medium">成功指标</span>{' '}
+              {opportunity.test.successMetric}
+            </p>
+            <p className="text-xs text-muted-foreground">
+              待验证假设 · {opportunity.payment.uncertainty}
+            </p>
+          </div>
+          <Button size="sm" asChild>
+            <Link
+              to={`/candidates?${new URLSearchParams({ candidate: candidateId, product, status })}`}
+            >
+              查看候选
+            </Link>
+          </Button>
+        </div>
+      </dialog>
+    </li>
+  );
+}
+
+function Recommendations({
+  batch,
+  product,
+  configured,
+  hasSources,
+}: {
+  batch: TrendBatch;
+  product: string;
+  configured: boolean;
+  hasSources: boolean;
+}) {
+  return (
+    <section
+      aria-label="每日机会推荐"
+      className="space-y-3 rounded-lg border bg-card p-3 sm:p-4"
+    >
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <div>
+          <h2 className="text-sm font-semibold">每日机会推荐</h2>
+          <p className="mt-1 text-xs text-muted-foreground">
+            {batch.day} · 北京时间
+          </p>
+        </div>
+        <Badge
+          variant={
+            batch.published
+              ? 'success'
+              : batch.running
+                ? 'info'
+                : batch.failed
+                  ? 'danger'
+                  : 'neutral'
+          }
+        >
+          {batch.published
+            ? `${batch.recommendations.length} 条机会`
+            : batch.running
+              ? '整理中'
+              : batch.failed
+                ? '运行失败'
+                : '暂无结果'}
+        </Badge>
+      </div>
+      {batch.recommendations.length ? (
+        <figure className="rounded-md border">
+          <figcaption className="border-b bg-muted/40 px-3 py-2 text-xs text-muted-foreground">
+            优先级评分 · 搜索需求、竞品缺口和付费可能各 5 分
+          </figcaption>
+          <ol className="divide-y">
+            {batch.recommendations.map((result) => (
+              <OpportunityBar
+                key={result.candidateId}
+                result={result}
+                product={product}
+              />
+            ))}
+          </ol>
+        </figure>
+      ) : (
+        <p className="rounded-md border bg-muted/30 px-3 py-3 text-sm text-muted-foreground">
+          {batch.published
+            ? '本批没有符合证据要求且可新建的机会。'
+            : batch.running
+              ? '本批正在整理，完成后会显示推荐。'
+              : batch.failed
+                ? '本批运行失败。'
+                : !configured || !hasSources
+                  ? '配置采集来源后，机会会在每日汇总时显示。'
+                  : '当前批次暂无结果。'}
+        </p>
+      )}
+    </section>
+  );
+}
+
 export function TrendsCollection({
   product,
   writable,
+  manage = false,
 }: {
   product: string;
   writable: boolean;
+  manage?: boolean;
 }) {
   const member = useQuery(memberQuery);
   const admin = writable && member.data?.role === 'admin';
@@ -100,7 +416,7 @@ export function TrendsCollection({
   const query = useQuery({
     queryKey: key,
     queryFn: () =>
-      api<{ configured: boolean; sources: FeedSource[] }>(
+      api<{ configured: boolean; sources: FeedSource[]; batch: TrendBatch }>(
         `/sources/trends?${new URLSearchParams({ product })}`,
       ),
     refetchInterval: 5000,
@@ -129,7 +445,16 @@ export function TrendsCollection({
     return (
       <ErrorState error={query.error} retry={() => void query.refetch()} />
     );
-  const { configured, sources } = query.data;
+  const { configured, sources, batch } = query.data;
+  if (!manage)
+    return (
+      <Recommendations
+        batch={batch}
+        product={product}
+        configured={configured}
+        hasSources={sources.length > 0}
+      />
+    );
   return (
     <section
       aria-label="Google Trends 采集"
@@ -240,7 +565,13 @@ export function TrendsCollection({
                 </Badge>
                 {run && (
                   <Badge variant={status[run.status][1]}>
-                    {status[run.status][0]}
+                    {run.trends?.analysis?.status === 'running' && running
+                      ? '分析中'
+                      : run.trends?.analysis?.status === 'failed'
+                        ? '分析失败'
+                        : run.trends?.analysis?.status === 'succeeded'
+                          ? '分析完成'
+                          : status[run.status][0]}
                   </Badge>
                 )}
                 <Badge variant={source.enabled ? 'info' : 'neutral'}>
@@ -292,13 +623,21 @@ export function TrendsCollection({
                 <span>
                   {dateTime(run.completedAt ?? run.createdAt)}
                   {run.status === 'succeeded'
-                    ? ` · 新增候选 ${run.added ?? 0} 条`
+                    ? run.trends?.analysis?.status === 'succeeded' &&
+                      !run.trends.publication
+                      ? ` · 待汇总机会 ${run.trends.analysis.result.opportunities.length} 条`
+                      : ` · 新增候选 ${run.added ?? 0} 条`
                     : ''}
                 </span>
               )}
             </div>
             {run?.error && (
               <p className="text-sm text-destructive">{run.error}</p>
+            )}
+            {run?.trends?.analysis?.status === 'succeeded' && (
+              <p className="text-xs text-muted-foreground">
+                {run.trends.analysis.result.coverageNote}
+              </p>
             )}
             {run?.trends && <TrendResult key={run.id} snapshot={run.trends} />}
           </article>
