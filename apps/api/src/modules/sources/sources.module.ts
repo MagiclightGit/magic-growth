@@ -8,9 +8,14 @@ import {
   Patch,
   Post,
   Req,
+  Query,
 } from '@nestjs/common';
 import { z } from 'zod';
-import { feedSourceInput } from '@guangmo/contracts';
+import {
+  feedSourceInput,
+  productId,
+  trendsSourceInput,
+} from '@guangmo/contracts';
 import { parse } from '../../platform/validation.js';
 import { Roles, type AuthRequest } from '../auth/auth.guard.js';
 import { SourcesService } from './sources.service.js';
@@ -24,6 +29,20 @@ class SourcesController {
   @Get()
   list() {
     return this.service.list();
+  }
+
+  @Get('trends')
+  trends(@Query('product') product: string) {
+    return this.service.trends(parse(productId, product));
+  }
+
+  @Post('trends')
+  @Roles('admin')
+  createTrends(@Body() body: unknown, @Req() req: AuthRequest) {
+    return this.service.createTrends(
+      parse(trendsSourceInput, body),
+      req.member.id,
+    );
   }
 
   @Get(':id/runs')

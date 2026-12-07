@@ -587,6 +587,15 @@ export interface StudioEventItem {
   updatedAt: string;
 }
 
+export interface StudioObservationItem {
+  id: string;
+  source: string;
+  metric: string;
+  value: number | null;
+  windowKey: string;
+  capturedAt: string;
+}
+
 // Pure domain helpers (shared across API, Worker, Web, and tests)
 
 export function computeFollowsPerThousand(

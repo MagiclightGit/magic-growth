@@ -72,10 +72,11 @@ function RunHistory({ sourceId }: { sourceId: string }) {
   );
 }
 
-export function FeedSources() {
+export function FeedSources({ productScope }: { productScope?: string } = {}) {
   const [adding, setAdding] = useState(false);
   const [history, setHistory] = useState<FeedSource | null>(null);
-  const { product, active } = useProducts();
+  const { product: currentProduct, active } = useProducts();
+  const product = productScope ?? currentProduct;
   const client = useQueryClient();
   const member = useQuery(memberQuery);
   const admin = member.data?.role === 'admin';
