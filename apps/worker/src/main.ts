@@ -100,6 +100,12 @@ const worker = new Worker<ResearchJob>(
           db,
           job.data.collectionRunId,
           job.attemptsMade + 1,
+          undefined,
+          {
+            apiKey: env.OPENAI_API_KEY,
+            baseURL: env.OPENAI_BASE_URL || undefined,
+            model: env.RESEARCH_MODEL,
+          },
         );
       } catch (error) {
         await failCollection(
