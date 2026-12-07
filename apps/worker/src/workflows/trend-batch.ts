@@ -19,6 +19,7 @@ import {
   type Database,
 } from '@guangmo/database';
 import type { ModelConfig } from './research.js';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const { collectionRuns, feedSources } = collection;
 const dailyLimit = 5;
@@ -57,31 +58,49 @@ export async function analyzeCollectionTrends(
         coverageNote: '本次可用周期未返回可进入研究的上升查询。',
       },
     };
-  if (!model.apiKey || !model.model)
+  const { apiKey, model: modelName, baseURL } = model;
+  if (!apiKey || !modelName)
     return { status: 'failed', reason: '机会分析模型尚未配置' };
-  try {
-    return {
-      status: 'succeeded',
-      model: model.model,
-      result: await analyzeTrendOpportunities({
-        keyword,
-        market,
-        productContext: buildProductResearchContext(product),
-        signals: trendPeriods.flatMap((period) =>
-          signals
-            .filter((signal) => signal.period === trendPeriodLabels[period])
-            .slice(0, 15),
-        ),
-        apiKey: model.apiKey,
-        baseURL: model.baseURL,
-        model: model.model,
-      }),
-    };
-  } catch {
-    return {
-      status: 'failed',
-      reason: '研究服务或结构化校验失败，已保留趋势数据',
-    };
+  const analyze = async () =>
+    analyzeTrendOpportunities({
+      keyword,
+      market,
+      productContext: buildProductResearchContext(product),
+      signals: trendPeriods.flatMap((period) =>
+        signals
+          .filter((signal) => signal.period === trendPeriodLabels[period])
+          .slice(0, 15),
+      ),
+      apiKey,
+      baseURL,
+      model: modelName,
+    });
+  for (let attempt = 0; ; attempt++) {
+    try {
+      return {
+        status: 'succeeded',
+        model: modelName,
+        result: await analyze(),
+      };
+    } catch (error) {
+      const providerError = error as {
+        statusCode?: number;
+        isRetryable?: boolean;
+      };
+      const transient =
+        providerError?.statusCode === 429 ||
+        providerError?.isRetryable === true;
+      if (transient && attempt < 2) {
+        await delay(5_000 * 2 ** attempt);
+        continue;
+      }
+      return {
+        status: 'failed',
+        reason: transient
+          ? '研究模型服务暂时不可用，自动重试后仍失败，已保留趋势数据'
+          : '研究服务或结构化校验失败，已保留趋势数据',
+      };
+    }
   }
 }
 

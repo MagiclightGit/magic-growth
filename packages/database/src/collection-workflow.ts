@@ -1,4 +1,5 @@
 import { and, desc, eq, inArray } from 'drizzle-orm';
+import { isLegacyTrendsRun } from '@guangmo/contracts';
 import type { Database } from './index.js';
 import { collectionRuns, feedSources } from './schema/collection.js';
 import { user } from './schema/auth.js';
@@ -15,7 +16,7 @@ export async function requestCollectionRun(
       .from(feedSources)
       .where(eq(feedSources.id, sourceId))
       .for('update');
-    if (!source) return null;
+    if (!source || source.archivedAt) return null;
     const now = new Date();
     if (!actorId && (!source.enabled || source.nextRunAt > now)) return null;
     const actor = actorId ?? source.createdBy;
@@ -52,6 +53,7 @@ export async function requestCollectionRun(
         .limit(1);
       if (
         latest &&
+        !isLegacyTrendsRun(latest) &&
         now.getTime() - latest.createdAt.getTime() < 24 * 60 * 60 * 1000
       ) {
         if (!actorId)

@@ -274,6 +274,13 @@
       "when": 1796638868496,
       "tag": "0038_skinny_jackal",
       "breakpoints": true
+    },
+    {
+      "idx": 39,
+      "version": "7",
+      "when": 1796646034322,
+      "tag": "0039_fluffy_norrin_radd",
+      "breakpoints": true
     }
   ]
 }

@@ -1,8 +1,10 @@
 import { useId, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link } from 'react-router';
+import { LoaderCircle } from 'lucide-react';
 import type {
   FeedSource,
+  TrendBatch,
   TrendPeriod,
   TrendRecommendation,
   TrendSeries,
@@ -11,6 +13,7 @@ import type {
 import {
   candidateStatus,
   candidateStatusLabels,
+  isLegacyTrendsRun,
   trendOpportunityScore,
   trendPeriods,
   trendPeriodLabels,
@@ -149,14 +152,6 @@ function TrendResult({ snapshot }: { snapshot: TrendsSnapshot }) {
       )}
     </details>
   );
-}
-
-interface TrendBatch {
-  day: string;
-  running: boolean;
-  failed: number;
-  published: boolean;
-  recommendations: TrendRecommendation[];
 }
 
 const intentLabels = {
@@ -312,13 +307,19 @@ function OpportunityBar({
               待验证假设 · {opportunity.payment.uncertainty}
             </p>
           </div>
-          <Button size="sm" asChild>
-            <Link
-              to={`/candidates?${new URLSearchParams({ candidate: candidateId, product, status })}`}
-            >
-              查看候选
-            </Link>
-          </Button>
+          {candidateId && status ? (
+            <Button size="sm" asChild>
+              <Link
+                to={`/candidates?${new URLSearchParams({ candidate: candidateId, product, status })}`}
+              >
+                查看候选
+              </Link>
+            </Button>
+          ) : (
+            <p className="text-xs text-muted-foreground">
+              每日汇总后可进入候选审核。
+            </p>
+          )}
         </div>
       </dialog>
     </li>
@@ -336,6 +337,16 @@ function Recommendations({
   configured: boolean;
   hasSources: boolean;
 }) {
+  const { queued, collecting, analyzing, failed } = batch.progress;
+  const active = queued + collecting + analyzing > 0 || batch.finalizing;
+  const activity = [
+    queued ? `排队 ${queued} 个` : '',
+    collecting ? `采集中 ${collecting} 个` : '',
+    analyzing ? `分析中 ${analyzing} 个` : '',
+    batch.finalizing ? '昨日批次待汇总' : '',
+  ]
+    .filter(Boolean)
+    .join(' · ');
   return (
     <section
       aria-label="每日机会推荐"
@@ -352,21 +363,44 @@ function Recommendations({
           variant={
             batch.published
               ? 'success'
-              : batch.running
+              : batch.analyzed || active
                 ? 'info'
-                : batch.failed
+                : failed
                   ? 'danger'
                   : 'neutral'
           }
         >
-          {batch.published
-            ? `${batch.recommendations.length} 条机会`
-            : batch.running
-              ? '整理中'
-              : batch.failed
-                ? '运行失败'
-                : '暂无结果'}
+          {batch.analyzed
+            ? '今日分析结果'
+            : batch.published
+              ? `${batch.recommendations.length} 条机会`
+              : active
+                ? '处理中'
+                : failed
+                  ? '运行失败'
+                  : '暂无结果'}
         </Badge>
+      </div>
+      <div role="status" aria-live="polite" className="space-y-1">
+        {active && (
+          <p className="flex items-center gap-2 text-sm text-primary">
+            <LoaderCircle
+              aria-hidden="true"
+              className="size-4 shrink-0 motion-safe:animate-spin"
+            />
+            {activity}
+          </p>
+        )}
+        {failed > 0 && (
+          <p className="text-sm text-destructive">
+            今日有 {failed} 个来源运行失败，详情见数据源管理。
+          </p>
+        )}
+        {batch.analyzed && (
+          <p className="text-xs text-muted-foreground">
+            已完成分析的结果会即时更新，北京时间零点后汇总为正式候选。
+          </p>
+        )}
       </div>
       {batch.recommendations.length ? (
         <figure className="rounded-md border">
@@ -376,7 +410,7 @@ function Recommendations({
           <ol className="divide-y">
             {batch.recommendations.map((result) => (
               <OpportunityBar
-                key={result.candidateId}
+                key={result.market + ':' + result.opportunity.query}
                 result={result}
                 product={product}
               />
@@ -385,15 +419,17 @@ function Recommendations({
         </figure>
       ) : (
         <p className="rounded-md border bg-muted/30 px-3 py-3 text-sm text-muted-foreground">
-          {batch.published
-            ? '本批没有符合证据要求且可新建的机会。'
-            : batch.running
-              ? '本批正在整理，完成后会显示推荐。'
-              : batch.failed
-                ? '本批运行失败。'
-                : !configured || !hasSources
-                  ? '配置采集来源后，机会会在每日汇总时显示。'
-                  : '当前批次暂无结果。'}
+          {batch.analyzed
+            ? '已完成的分析暂无符合条件的机会。'
+            : batch.published
+              ? '本批没有符合证据要求且可新建的机会。'
+              : active
+                ? '分析完成后，机会会显示在这里。'
+                : failed
+                  ? '本批运行失败。'
+                  : !configured || !hasSources
+                    ? '配置数据源并运行采集后，机会会显示在这里。'
+                    : '今日尚无已完成的分析。'}
         </p>
       )}
     </section>
@@ -421,10 +457,34 @@ export function TrendsCollection({
       ),
     refetchInterval: 5000,
   });
-  const add = useMutation({
-    mutationFn: (body: { keyword: string; market: string; vertical: string }) =>
-      post('/sources/trends', { product, ...body }),
-    onSuccess: () => client.invalidateQueries({ queryKey: key }),
+  const save = useMutation({
+    mutationFn: ({
+      source,
+      ...body
+    }: {
+      source?: FeedSource;
+      keyword: string;
+      market: string;
+      vertical: string;
+    }) =>
+      source
+        ? api(`/sources/trends/${source.id}`, {
+            method: 'PATCH',
+            body: JSON.stringify({ ...body, revision: source.revision }),
+          })
+        : post('/sources/trends', { product, ...body }),
+    onSettled: () => client.invalidateQueries({ queryKey: key }),
+  });
+  const deleteDialog = useRef<HTMLDialogElement>(null);
+  const [deleting, setDeleting] = useState<FeedSource>();
+  const remove = useMutation({
+    mutationFn: (source: FeedSource) =>
+      api(`/sources/trends/${source.id}`, {
+        method: 'DELETE',
+        body: JSON.stringify({ revision: source.revision }),
+      }),
+    onSuccess: () => deleteDialog.current?.close(),
+    onSettled: () => client.invalidateQueries({ queryKey: key }),
   });
   const action = useMutation({
     mutationFn: ({ source, run }: { source: FeedSource; run: boolean }) =>
@@ -440,6 +500,7 @@ export function TrendsCollection({
     onSettled: () => client.invalidateQueries({ queryKey: key }),
   });
   const [adding, setAdding] = useState(false);
+  const [editing, setEditing] = useState<FeedSource>();
   if (query.isPending) return <Loading />;
   if (query.error)
     return (
@@ -476,7 +537,11 @@ export function TrendsCollection({
           {admin && (
             <Button
               size="sm"
-              onClick={() => setAdding(!adding)}
+              onClick={() => {
+                save.reset();
+                setEditing(undefined);
+                setAdding(!adding);
+              }}
               aria-expanded={adding}
             >
               {adding ? '收起' : '添加关键词'}
@@ -489,31 +554,46 @@ export function TrendsCollection({
           请配置 Apify API 凭据后运行采集。
         </p>
       )}
-      {admin && adding && (
+      {admin && (adding || editing) && (
         <form
+          key={editing?.id ?? 'new'}
+          aria-label={editing ? '编辑关键词' : '添加关键词'}
           className="flex flex-wrap items-end gap-2"
           onSubmit={(event) => {
             event.preventDefault();
             const data = new FormData(event.currentTarget);
-            add.mutate(
+            save.mutate(
               {
+                source: editing,
                 keyword: String(data.get('keyword')),
                 market: String(data.get('market')),
                 vertical: String(data.get('vertical')),
               },
-              { onSuccess: () => setAdding(false) },
+              {
+                onSuccess: () => {
+                  setAdding(false);
+                  setEditing(undefined);
+                },
+              },
             );
           }}
         >
           <label className="grid gap-1 text-xs">
             种子关键词
-            <Input name="keyword" required minLength={2} maxLength={120} />
+            <Input
+              name="keyword"
+              required
+              minLength={2}
+              maxLength={120}
+              defaultValue={editing?.trendsKeyword ?? ''}
+            />
           </label>
           <label className="grid gap-1 text-xs">
             市场
             <select
               className="h-8 rounded-md border bg-card px-2"
               name="market"
+              defaultValue={editing?.market ?? 'US'}
             >
               <option value="US">美国</option>
               <option value="UK">英国</option>
@@ -525,7 +605,8 @@ export function TrendsCollection({
               className="h-8 rounded-md border bg-card px-2"
               name="vertical"
               defaultValue={
-                product === 'MagicTattoo' ? 'tattoo' : 'cross_industry'
+                editing?.vertical ??
+                (product === 'MagicTattoo' ? 'tattoo' : 'cross_industry')
               }
             >
               {Object.entries(verticalLabels).map(([value, label]) => (
@@ -535,14 +616,27 @@ export function TrendsCollection({
               ))}
             </select>
           </label>
-          <Button type="submit" disabled={add.isPending}>
-            保存
+          <Button type="submit" disabled={save.isPending}>
+            {editing ? '保存修改' : '保存'}
           </Button>
+          {editing && (
+            <Button
+              type="button"
+              variant="outline"
+              disabled={save.isPending}
+              onClick={() => {
+                save.reset();
+                setEditing(undefined);
+              }}
+            >
+              取消编辑
+            </Button>
+          )}
         </form>
       )}
-      {(add.error || action.error) && (
+      {(save.error || action.error) && (
         <p role="alert" className="text-sm text-destructive">
-          {(add.error || action.error)?.message}
+          {(save.error || action.error)?.message}
         </p>
       )}
       {!sources.length && (
@@ -565,6 +659,12 @@ export function TrendsCollection({
                 </Badge>
                 {run && (
                   <Badge variant={status[run.status][1]}>
+                    {running && (
+                      <LoaderCircle
+                        aria-hidden="true"
+                        className="size-3 motion-safe:animate-spin"
+                      />
+                    )}
                     {run.trends?.analysis?.status === 'running' && running
                       ? '分析中'
                       : run.trends?.analysis?.status === 'failed'
@@ -579,7 +679,7 @@ export function TrendsCollection({
                 </Badge>
               </div>
               {admin && (
-                <div className="flex gap-2">
+                <div className="flex flex-wrap gap-2">
                   <Button
                     size="sm"
                     variant="outline"
@@ -590,6 +690,7 @@ export function TrendsCollection({
                       action.isPending ||
                       Boolean(
                         run &&
+                        !isLegacyTrendsRun(run) &&
                         query.dataUpdatedAt - Date.parse(run.createdAt) <
                           86_400_000,
                       )
@@ -606,6 +707,31 @@ export function TrendsCollection({
                     }
                   >
                     {source.enabled ? '暂停定时' : '开启定时'}
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={running || save.isPending}
+                    onClick={() => {
+                      save.reset();
+                      setAdding(false);
+                      setEditing(source);
+                    }}
+                  >
+                    编辑
+                  </Button>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    className="text-destructive"
+                    disabled={running || remove.isPending}
+                    onClick={() => {
+                      remove.reset();
+                      setDeleting(source);
+                      deleteDialog.current?.showModal();
+                    }}
+                  >
+                    删除
                   </Button>
                 </div>
               )}
@@ -643,6 +769,38 @@ export function TrendsCollection({
           </article>
         );
       })}
+      <dialog
+        ref={deleteDialog}
+        aria-label="删除关键词"
+        className="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-sm overflow-y-auto overscroll-contain rounded-lg border bg-card p-4 text-foreground shadow-lg backdrop:bg-black/50 backdrop:overflow-hidden backdrop:overscroll-contain"
+      >
+        <h1 className="text-sm font-semibold">删除关键词</h1>
+        <p className="mt-2 text-sm [overflow-wrap:anywhere]">
+          删除「{deleting?.name}」会停止后续采集，已生成的结果和证据会保留。
+        </p>
+        {remove.error && (
+          <p role="alert" className="mt-2 text-sm text-destructive">
+            {remove.error.message}
+          </p>
+        )}
+        <div className="mt-4 flex flex-wrap justify-end gap-2">
+          <form method="dialog">
+            <Button type="submit" variant="outline" autoFocus>
+              取消
+            </Button>
+          </form>
+          <Button
+            type="button"
+            variant="destructive"
+            disabled={!deleting || remove.isPending}
+            onClick={() => {
+              if (deleting) remove.mutate(deleting);
+            }}
+          >
+            确认删除
+          </Button>
+        </div>
+      </dialog>
     </section>
   );
 }

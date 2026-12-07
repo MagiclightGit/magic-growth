@@ -31,6 +31,7 @@ export const feedSources = pgTable(
     intervalHours: integer('interval_hours').notNull(),
     permissionNote: text('permission_note').notNull(),
     enabled: boolean('enabled').notNull().default(false),
+    archivedAt: timestamp('archived_at', { withTimezone: true }),
     revision: integer('revision').notNull().default(0),
     createdBy: text('created_by')
       .notNull()
@@ -41,7 +42,9 @@ export const feedSources = pgTable(
     lastSuccessAt: timestamp('last_success_at', { withTimezone: true }),
   },
   (t) => [
-    uniqueIndex('feed_source_url_product').on(t.product, t.canonicalUrl),
+    uniqueIndex('feed_source_url_product')
+      .on(t.product, t.canonicalUrl)
+      .where(sql`${t.archivedAt} is null`),
     index('feed_source_due')
       .on(t.nextRunAt)
       .where(sql`${t.enabled} = true`),

@@ -50,6 +50,21 @@ export const trendsSourceInput = z.object({
   vertical: verticalSchema,
 });
 export type TrendsSourceInput = z.infer<typeof trendsSourceInput>;
+export const trendsSourceRevision = z.object({
+  revision: z.number().int().min(0),
+});
+export const trendsSourceUpdate = trendsSourceInput
+  .omit({ product: true })
+  .extend(trendsSourceRevision.shape);
+export type TrendsSourceUpdate = z.infer<typeof trendsSourceUpdate>;
+
+export function isLegacyTrendsRun(
+  run: Pick<CollectionRun, 'status' | 'trends'>,
+) {
+  return (
+    run.status === 'succeeded' && Boolean(run.trends && !run.trends.periods)
+  );
+}
 export const trendPeriods = ['7d', '90d', '12m', '5y'] as const;
 export type TrendPeriod = (typeof trendPeriods)[number];
 export const trendPeriodLabels = {
@@ -127,13 +142,27 @@ export interface TrendsSnapshot extends TrendSeries {
 export interface TrendRecommendation {
   opportunity: TrendOpportunity;
   evidence: TrendOpportunityAnalysis['evidence'];
-  candidateId: string;
-  status: string;
+  candidateId: string | null;
+  status: string | null;
   rank: number;
   market: string;
   seed: string;
   trendUrl: string;
   signal: string;
+}
+
+export interface TrendBatch {
+  day: string;
+  analyzed: boolean;
+  published: boolean;
+  finalizing: boolean;
+  progress: {
+    queued: number;
+    collecting: number;
+    analyzing: number;
+    failed: number;
+  };
+  recommendations: TrendRecommendation[];
 }
 
 export function trendBatchWindow(now = new Date()) {
