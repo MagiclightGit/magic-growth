@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Inject,
   Module,
@@ -15,6 +16,8 @@ import {
   feedSourceInput,
   productId,
   trendsSourceInput,
+  trendsSourceRevision,
+  trendsSourceUpdate,
 } from '@guangmo/contracts';
 import { parse } from '../../platform/validation.js';
 import { Roles, type AuthRequest } from '../auth/auth.guard.js';
@@ -41,6 +44,36 @@ class SourcesController {
   createTrends(@Body() body: unknown, @Req() req: AuthRequest) {
     return this.service.createTrends(
       parse(trendsSourceInput, body),
+      req.member.id,
+    );
+  }
+
+  @Patch('trends/:id')
+  @Roles('admin')
+  editTrends(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: AuthRequest,
+  ) {
+    const input = parse(trendsSourceUpdate, body);
+    return this.service.changeTrends(
+      parse(z.uuid(), id),
+      input.revision,
+      req.member.id,
+      input,
+    );
+  }
+
+  @Delete('trends/:id')
+  @Roles('admin')
+  deleteTrends(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: AuthRequest,
+  ) {
+    return this.service.changeTrends(
+      parse(z.uuid(), id),
+      parse(trendsSourceRevision, body).revision,
       req.member.id,
     );
   }
