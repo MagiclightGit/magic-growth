@@ -32,11 +32,25 @@ export interface CollectionRun {
   error: string | null;
   createdAt: string;
   completedAt: string | null;
+  trends?: TrendsSnapshot | null;
 }
 export interface FeedSource extends FeedSourceInput {
   id: string;
   enabled: boolean;
   revision: number;
+  trendsKeyword?: string | null;
   lastSuccessAt: string | null;
   latest: CollectionRun | null;
+}
+
+export const trendsSourceInput = z.object({
+  product: productId,
+  keyword: z.string().trim().min(2).max(120),
+  market: z.enum(['US', 'UK']),
+  vertical: verticalSchema,
+});
+export type TrendsSourceInput = z.infer<typeof trendsSourceInput>;
+export interface TrendsSnapshot {
+  points: { timestamp: string; value: number | null }[];
+  rising: { query: string; label: string }[];
 }

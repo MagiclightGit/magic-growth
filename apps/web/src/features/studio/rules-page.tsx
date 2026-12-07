@@ -1,5 +1,6 @@
 import { useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { Link, useSearchParams } from 'react-router';
 import { Activity, Eye, Plus, Save } from 'lucide-react';
 import { toast } from 'sonner';
 import {
@@ -19,6 +20,9 @@ import {
 import { api, dateTime, post } from '@/lib/api';
 import { memberQuery } from '@/lib/queries';
 import { useProducts } from '@/features/products/product-context';
+import { FeedSources } from '@/features/settings/feed-sources';
+import { TrendsCollection } from './trends-collection';
+import { EventObservations } from './event-observations';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -41,9 +45,17 @@ import {
 export default function StudioRulesPage() {
   const { product, active } = useProducts();
   const targetProduct = product || active[0]?.id || '';
+  const [params, setParams] = useSearchParams();
+  const requestedView = params.get('view');
+  const view =
+    requestedView === 'rules' || requestedView === 'collection'
+      ? requestedView
+      : 'events';
   const client = useQueryClient();
   const member = useQuery(memberQuery);
-  const writable = canWrite(member.data?.role ?? 'viewer');
+  const writable =
+    canWrite(member.data?.role ?? 'viewer') &&
+    active.some((item) => item.id === targetProduct);
 
   const ruleQuery = useQuery({
     queryKey: ['studio-rule-current', targetProduct],
@@ -83,6 +95,8 @@ export default function StudioRulesPage() {
   } | null>(null);
   const [preview, setPreview] = useState<StudioRulePreview | null>(null);
   const [creatingEvent, setCreatingEvent] = useState(false);
+  const [inspectingEvent, setInspectingEvent] =
+    useState<StudioEventItem | null>(null);
   const [observingEvent, setObservingEvent] = useState<StudioEventItem | null>(
     null,
   );
@@ -169,6 +183,9 @@ export default function StudioRulesPage() {
       setPreview(null);
       void client.invalidateQueries({ queryKey: ['studio-events'] });
       toast.success('观测数据已记录');
+      void client.invalidateQueries({
+        queryKey: ['studio-event-observations'],
+      });
     },
     onError: (err) => toast.error(err.message),
   });
@@ -205,9 +222,10 @@ export default function StudioRulesPage() {
   return (
     <>
       <PageHeading
-        title="热度规则"
-        description="配置四维综合权重、题材范围、美东定时与 3 小时飙升策略；修改后必须先预览，再确认下批生效。"
+        title="热点工作台"
+        description="查看热点证据、跟踪采集进度和调整视频热度规则。"
         action={
+          view === 'events' &&
           writable && (
             <Button
               size="sm"
@@ -220,416 +238,518 @@ export default function StudioRulesPage() {
           )
         }
       />
+      <nav
+        aria-label="热点工作台视图"
+        className="mb-3 flex flex-wrap gap-1 rounded-md border bg-card px-2"
+      >
+        {(
+          [
+            ['events', '热点事件'],
+            ['collection', '采集与候选'],
+            ['rules', '热度规则'],
+          ] as const
+        ).map(([id, label]) => (
+          <button
+            key={id}
+            type="button"
+            aria-current={view === id ? 'page' : undefined}
+            className={`border-b-2 px-3 py-2 text-sm ${view === id ? 'border-primary font-medium text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
+            onClick={() => {
+              const next = new URLSearchParams(params);
+              next.set('product', targetProduct);
+              if (id === 'events') next.delete('view');
+              else next.set('view', id);
+              setParams(next);
+            }}
+          >
+            {label}
+          </button>
+        ))}
+      </nav>
 
-      {ruleQuery.isPending ? (
-        <Loading />
-      ) : ruleQuery.error ? (
-        <ErrorState
-          error={ruleQuery.error}
-          retry={() => void ruleQuery.refetch()}
-        />
-      ) : (
-        <div className="grid gap-5 xl:grid-cols-[1.25fr_1fr]">
-          <section className="space-y-4 rounded-lg border bg-card p-5">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <div className="flex items-center gap-2">
-                <h2 className="text-sm font-semibold">规则草案配置</h2>
-                <Badge variant="info">
-                  {ruleQuery.data.current
-                    ? `当前生效 v${ruleQuery.data.current.version}`
-                    : '尚未保存首版'}
-                </Badge>
+      {view === 'collection' && (
+        <div className="space-y-3">
+          <TrendsCollection
+            key={targetProduct}
+            product={targetProduct}
+            writable={writable}
+          />
+          <FeedSources productScope={targetProduct} />
+        </div>
+      )}
+
+      {view === 'rules' &&
+        (ruleQuery.isPending ? (
+          <Loading />
+        ) : ruleQuery.error ? (
+          <ErrorState
+            error={ruleQuery.error}
+            retry={() => void ruleQuery.refetch()}
+          />
+        ) : (
+          <div className="grid gap-5 xl:grid-cols-[1.25fr_1fr]">
+            <section className="space-y-4 rounded-lg border bg-card p-5">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <h2 className="text-sm font-semibold">规则草案配置</h2>
+                  <Badge variant="info">
+                    {ruleQuery.data.current
+                      ? `当前生效 v${ruleQuery.data.current.version}`
+                      : '尚未保存首版'}
+                  </Badge>
+                </div>
+                <span className="text-xs text-muted-foreground">
+                  历史视频不受新规则影响
+                </span>
               </div>
-              <span className="text-xs text-muted-foreground">
-                历史视频不受新规则影响
-              </span>
-            </div>
 
-            <div className="grid gap-3 sm:grid-cols-2">
-              {(
-                [
-                  ['search', '美国搜索关注权重 (0-100)'],
-                  ['media', '独立媒体报道权重 (0-100)'],
-                  ['social', '社交新增互动权重 (0-100)'],
-                  ['spread', '跨来源扩散权重 (0-100)'],
-                ] as const
-              ).map(([key, label]) => (
-                <div key={key} className="space-y-1">
-                  <Label htmlFor={`w-${key}`}>{label}</Label>
+              <div className="grid gap-3 sm:grid-cols-2">
+                {(
+                  [
+                    ['search', '美国搜索关注权重 (0-100)'],
+                    ['media', '独立媒体报道权重 (0-100)'],
+                    ['social', '社交新增互动权重 (0-100)'],
+                    ['spread', '跨来源扩散权重 (0-100)'],
+                  ] as const
+                ).map(([key, label]) => (
+                  <div key={key} className="space-y-1">
+                    <Label htmlFor={`w-${key}`}>{label}</Label>
+                    <Input
+                      id={`w-${key}`}
+                      type="number"
+                      min={0}
+                      max={100}
+                      disabled={!writable}
+                      value={draft.weights[key]}
+                      onChange={(e) =>
+                        patchDraft({
+                          weights: {
+                            ...draft.weights,
+                            [key]: Math.max(
+                              0,
+                              Math.min(100, Number(e.target.value || 0)),
+                            ),
+                          },
+                        })
+                      }
+                    />
+                  </div>
+                ))}
+              </div>
+
+              <div className="space-y-1.5">
+                <Label>
+                  题材范围 <span className="text-destructive">*</span>（至少选择
+                  1 项，不允许空保存）
+                </Label>
+                <div className="flex flex-wrap gap-1.5">
+                  {(
+                    Object.entries(studioCategoryLabels) as [
+                      StudioCategory,
+                      string,
+                    ][]
+                  ).map(([cat, label]) => {
+                    const activeCat = draft.categories.includes(cat);
+                    return (
+                      <Button
+                        key={cat}
+                        type="button"
+                        size="sm"
+                        disabled={!writable}
+                        variant={activeCat ? 'secondary' : 'outline'}
+                        onClick={() =>
+                          patchDraft({
+                            categories: activeCat
+                              ? draft.categories.filter((c) => c !== cat)
+                              : [...draft.categories, cat],
+                          })
+                        }
+                      >
+                        {label}
+                      </Button>
+                    );
+                  })}
+                </div>
+                {draft.categories.length === 0 && (
+                  <p role="alert" className="text-xs text-destructive">
+                    请至少选择一个题材范围；为避免静默停产或扩大范围，系统禁止保存空题材规则。
+                  </p>
+                )}
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="space-y-1">
+                  <Label htmlFor="rule-tz">调度时区（支持夏令时）</Label>
                   <Input
-                    id={`w-${key}`}
+                    id="rule-tz"
+                    disabled={!writable}
+                    value={draft.timezone}
+                    onChange={(e) => patchDraft({ timezone: e.target.value })}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="rule-time">每日执行时间</Label>
+                  <Input
+                    id="rule-time"
+                    type="time"
+                    disabled={!writable}
+                    value={`${String(draft.dailyHour).padStart(2, '0')}:${String(draft.dailyMinute).padStart(2, '0')}`}
+                    onChange={(e) => {
+                      const [h, m] = e.target.value.split(':').map(Number);
+                      patchDraft({
+                        dailyHour: Number.isFinite(h) ? h : 9,
+                        dailyMinute: Number.isFinite(m) ? m : 0,
+                      });
+                    }}
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="rule-topn">
+                    每日综合 TopN（每事件 2 条）
+                  </Label>
+                  <Input
+                    id="rule-topn"
+                    type="number"
+                    min={1}
+                    max={10}
+                    disabled={!writable}
+                    value={draft.dailyTopN}
+                    onChange={(e) =>
+                      patchDraft({ dailyTopN: Number(e.target.value || 5) })
+                    }
+                  />
+                </div>
+              </div>
+
+              <div className="grid gap-3 sm:grid-cols-3">
+                <div className="space-y-1">
+                  <Label htmlFor="rule-budget">
+                    单日预算上限（美元，0=不限）
+                  </Label>
+                  <Input
+                    id="rule-budget"
                     type="number"
                     min={0}
-                    max={100}
+                    step="0.5"
                     disabled={!writable}
-                    value={draft.weights[key]}
+                    value={draft.dailyBudgetCents / 100}
                     onChange={(e) =>
                       patchDraft({
-                        weights: {
-                          ...draft.weights,
-                          [key]: Math.max(
-                            0,
-                            Math.min(100, Number(e.target.value || 0)),
-                          ),
-                        },
+                        dailyBudgetCents: Math.round(
+                          Number(e.target.value || 0) * 100,
+                        ),
                       })
                     }
                   />
                 </div>
-              ))}
-            </div>
-
-            <div className="space-y-1.5">
-              <Label>
-                题材范围 <span className="text-destructive">*</span>（至少选择 1
-                项，不允许空保存）
-              </Label>
-              <div className="flex flex-wrap gap-1.5">
-                {(
-                  Object.entries(studioCategoryLabels) as [
-                    StudioCategory,
-                    string,
-                  ][]
-                ).map(([cat, label]) => {
-                  const activeCat = draft.categories.includes(cat);
-                  return (
-                    <Button
-                      key={cat}
-                      type="button"
-                      size="sm"
-                      disabled={!writable}
-                      variant={activeCat ? 'secondary' : 'outline'}
-                      onClick={() =>
-                        patchDraft({
-                          categories: activeCat
-                            ? draft.categories.filter((c) => c !== cat)
-                            : [...draft.categories, cat],
-                        })
-                      }
-                    >
-                      {label}
-                    </Button>
-                  );
-                })}
+                <div className="space-y-1">
+                  <Label htmlFor="rule-delta">飙升最小新增量</Label>
+                  <Input
+                    id="rule-delta"
+                    type="number"
+                    min={0}
+                    disabled={!writable}
+                    value={draft.burstMinDelta}
+                    onChange={(e) =>
+                      patchDraft({ burstMinDelta: Number(e.target.value || 0) })
+                    }
+                  />
+                </div>
+                <div className="space-y-1">
+                  <Label htmlFor="rule-samples">优先复用最低自有样本</Label>
+                  <Input
+                    id="rule-samples"
+                    type="number"
+                    min={1}
+                    disabled={!writable}
+                    value={draft.minTemplateSamples}
+                    onChange={(e) =>
+                      patchDraft({
+                        minTemplateSamples: Number(e.target.value || 5),
+                      })
+                    }
+                  />
+                </div>
               </div>
-              {draft.categories.length === 0 && (
-                <p role="alert" className="text-xs text-destructive">
-                  请至少选择一个题材范围；为避免静默停产或扩大范围，系统禁止保存空题材规则。
+
+              <div className="flex flex-wrap gap-4 text-xs">
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    disabled={!writable}
+                    checked={draft.burstEnabled}
+                    onChange={(e) =>
+                      patchDraft({ burstEnabled: e.target.checked })
+                    }
+                  />
+                  启用每 {draft.burstIntervalHours} 小时飙升热点追加（每窗口最多{' '}
+                  {draft.burstMaxPerWindow} 条）
+                </label>
+                <label className="flex items-center gap-2">
+                  <input
+                    type="checkbox"
+                    disabled={!writable}
+                    checked={draft.autoIngestToLibrary}
+                    onChange={(e) =>
+                      patchDraft({ autoIngestToLibrary: e.target.checked })
+                    }
+                  />
+                  生成与质检完成后自动进入视频库
+                </label>
+              </div>
+
+              {writable && (
+                <div className="flex flex-wrap items-center gap-2 border-t pt-3">
+                  <Button
+                    variant="outline"
+                    disabled={runPreview.isPending}
+                    onClick={() => {
+                      const parsed = studioRuleDraftInput.safeParse(draft);
+                      if (!parsed.success) {
+                        toast.error(formatZodError(parsed.error).message);
+                        return;
+                      }
+                      runPreview.mutate();
+                    }}
+                  >
+                    <Eye className="size-3.5" />
+                    {runPreview.isPending ? '预览计算中…' : '预览新规则影响'}
+                  </Button>
+                  <Button
+                    disabled={!preview || confirmSave.isPending}
+                    onClick={() => confirmSave.mutate()}
+                  >
+                    <Save className="size-3.5" />
+                    {confirmSave.isPending ? '保存中…' : '确认下批生效'}
+                  </Button>
+                  {!preview && (
+                    <span className="text-xs text-muted-foreground">
+                      修改草案后须先点击预览，不能沿用过期预览确认。
+                    </span>
+                  )}
+                </div>
+              )}
+            </section>
+
+            <section className="space-y-4 rounded-lg border bg-card p-5">
+              <h2 className="text-sm font-semibold">规则预览与版本历史</h2>
+              {preview ? (
+                <div className="space-y-3 text-xs">
+                  <div className="rounded-md border border-primary/20 bg-primary-soft/35 p-3">
+                    <p className="font-medium text-foreground">
+                      草案预计每日产出：{preview.estimatedDailyVideos} 条（Top
+                      {draft.dailyTopN} × 2 角度，不以不合格事件凑数）
+                    </p>
+                    <p className="mt-1 text-muted-foreground">
+                      {preview.coverageNote}
+                    </p>
+                    <p className="mt-1 tabular-nums text-muted-foreground">
+                      预览有效期至：{dateTime(preview.expiresAt)}
+                    </p>
+                  </div>
+                  {preview.draftRanking.length > 0 ? (
+                    <ul className="space-y-2">
+                      {preview.draftRanking.map((row, idx) => (
+                        <li
+                          key={row.eventId}
+                          className="rounded-md border p-2.5 tabular-nums"
+                        >
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="font-medium text-foreground">
+                              #{idx + 1} {row.title}
+                            </span>
+                            <Badge
+                              variant={row.eligible ? 'success' : 'warning'}
+                            >
+                              {row.eligible
+                                ? `得分 ${row.compositeScore}`
+                                : row.skipReason}
+                            </Badge>
+                          </div>
+                          <p className="mt-1 text-muted-foreground">
+                            {studioCategoryLabels[row.category]} ·{' '}
+                            {row.coverageLabel} · 来源 {row.sourceCount}
+                            {row.burstScore !== null
+                              ? ` · 飙升分 ${row.burstScore}`
+                              : ''}
+                          </p>
+                        </li>
+                      ))}
+                    </ul>
+                  ) : (
+                    <p className="text-muted-foreground">
+                      当前所选题材下暂无候选事件。
+                    </p>
+                  )}
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  点击左侧“预览新规则影响”，系统将按真实热点事件与观测数据对比现行规则与草案的排名及预计产出。
                 </p>
               )}
-            </div>
 
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div className="space-y-1">
-                <Label htmlFor="rule-tz">调度时区（支持夏令时）</Label>
-                <Input
-                  id="rule-tz"
-                  disabled={!writable}
-                  value={draft.timezone}
-                  onChange={(e) => patchDraft({ timezone: e.target.value })}
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="rule-time">每日执行时间</Label>
-                <Input
-                  id="rule-time"
-                  type="time"
-                  disabled={!writable}
-                  value={`${String(draft.dailyHour).padStart(2, '0')}:${String(draft.dailyMinute).padStart(2, '0')}`}
-                  onChange={(e) => {
-                    const [h, m] = e.target.value.split(':').map(Number);
-                    patchDraft({
-                      dailyHour: Number.isFinite(h) ? h : 9,
-                      dailyMinute: Number.isFinite(m) ? m : 0,
-                    });
-                  }}
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="rule-topn">每日综合 TopN（每事件 2 条）</Label>
-                <Input
-                  id="rule-topn"
-                  type="number"
-                  min={1}
-                  max={10}
-                  disabled={!writable}
-                  value={draft.dailyTopN}
-                  onChange={(e) =>
-                    patchDraft({ dailyTopN: Number(e.target.value || 5) })
-                  }
-                />
-              </div>
-            </div>
-
-            <div className="grid gap-3 sm:grid-cols-3">
-              <div className="space-y-1">
-                <Label htmlFor="rule-budget">
-                  单日预算上限（美元，0=不限）
-                </Label>
-                <Input
-                  id="rule-budget"
-                  type="number"
-                  min={0}
-                  step="0.5"
-                  disabled={!writable}
-                  value={draft.dailyBudgetCents / 100}
-                  onChange={(e) =>
-                    patchDraft({
-                      dailyBudgetCents: Math.round(
-                        Number(e.target.value || 0) * 100,
-                      ),
-                    })
-                  }
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="rule-delta">飙升最小新增量</Label>
-                <Input
-                  id="rule-delta"
-                  type="number"
-                  min={0}
-                  disabled={!writable}
-                  value={draft.burstMinDelta}
-                  onChange={(e) =>
-                    patchDraft({ burstMinDelta: Number(e.target.value || 0) })
-                  }
-                />
-              </div>
-              <div className="space-y-1">
-                <Label htmlFor="rule-samples">优先复用最低自有样本</Label>
-                <Input
-                  id="rule-samples"
-                  type="number"
-                  min={1}
-                  disabled={!writable}
-                  value={draft.minTemplateSamples}
-                  onChange={(e) =>
-                    patchDraft({
-                      minTemplateSamples: Number(e.target.value || 5),
-                    })
-                  }
-                />
-              </div>
-            </div>
-
-            <div className="flex flex-wrap gap-4 text-xs">
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  disabled={!writable}
-                  checked={draft.burstEnabled}
-                  onChange={(e) =>
-                    patchDraft({ burstEnabled: e.target.checked })
-                  }
-                />
-                启用每 {draft.burstIntervalHours} 小时飙升热点追加（每窗口最多{' '}
-                {draft.burstMaxPerWindow} 条）
-              </label>
-              <label className="flex items-center gap-2">
-                <input
-                  type="checkbox"
-                  disabled={!writable}
-                  checked={draft.autoIngestToLibrary}
-                  onChange={(e) =>
-                    patchDraft({ autoIngestToLibrary: e.target.checked })
-                  }
-                />
-                生成与质检完成后自动进入视频库
-              </label>
-            </div>
-
-            {writable && (
-              <div className="flex flex-wrap items-center gap-2 border-t pt-3">
-                <Button
-                  variant="outline"
-                  disabled={runPreview.isPending}
-                  onClick={() => {
-                    const parsed = studioRuleDraftInput.safeParse(draft);
-                    if (!parsed.success) {
-                      toast.error(formatZodError(parsed.error).message);
-                      return;
-                    }
-                    runPreview.mutate();
-                  }}
-                >
-                  <Eye className="size-3.5" />
-                  {runPreview.isPending ? '预览计算中…' : '预览新规则影响'}
-                </Button>
-                <Button
-                  disabled={!preview || confirmSave.isPending}
-                  onClick={() => confirmSave.mutate()}
-                >
-                  <Save className="size-3.5" />
-                  {confirmSave.isPending ? '保存中…' : '确认下批生效'}
-                </Button>
-                {!preview && (
-                  <span className="text-xs text-muted-foreground">
-                    修改草案后须先点击预览，不能沿用过期预览确认。
-                  </span>
-                )}
-              </div>
-            )}
-          </section>
-
-          <section className="space-y-4 rounded-lg border bg-card p-5">
-            <h2 className="text-sm font-semibold">规则预览与版本历史</h2>
-            {preview ? (
-              <div className="space-y-3 text-xs">
-                <div className="rounded-md border border-primary/20 bg-primary-soft/35 p-3">
-                  <p className="font-medium text-foreground">
-                    草案预计每日产出：{preview.estimatedDailyVideos} 条（Top
-                    {draft.dailyTopN} × 2 角度，不以不合格事件凑数）
-                  </p>
-                  <p className="mt-1 text-muted-foreground">
-                    {preview.coverageNote}
-                  </p>
-                  <p className="mt-1 tabular-nums text-muted-foreground">
-                    预览有效期至：{dateTime(preview.expiresAt)}
-                  </p>
-                </div>
-                {preview.draftRanking.length > 0 ? (
-                  <ul className="space-y-2">
-                    {preview.draftRanking.map((row, idx) => (
+              {versionsQuery.data && versionsQuery.data.length > 0 && (
+                <div className="space-y-2 border-t pt-3 text-xs">
+                  <h3 className="font-semibold text-foreground">
+                    规则版本记录（{versionsQuery.data.length}）
+                  </h3>
+                  <ul className="space-y-1.5 text-muted-foreground tabular-nums">
+                    {versionsQuery.data.slice(0, 6).map((ver) => (
                       <li
-                        key={row.eventId}
-                        className="rounded-md border p-2.5 tabular-nums"
+                        key={ver.id}
+                        className="flex flex-wrap justify-between gap-2 rounded bg-muted/30 px-2.5 py-1.5"
                       >
-                        <div className="flex items-center justify-between gap-2">
-                          <span className="font-medium text-foreground">
-                            #{idx + 1} {row.title}
-                          </span>
-                          <Badge variant={row.eligible ? 'success' : 'warning'}>
-                            {row.eligible
-                              ? `得分 ${row.compositeScore}`
-                              : row.skipReason}
-                          </Badge>
-                        </div>
-                        <p className="mt-1 text-muted-foreground">
-                          {studioCategoryLabels[row.category]} ·{' '}
-                          {row.coverageLabel} · 来源 {row.sourceCount}
-                          {row.burstScore !== null
-                            ? ` · 飙升分 ${row.burstScore}`
-                            : ''}
-                        </p>
+                        <span>
+                          v{ver.version} · 权重 {ver.weights.search}/
+                          {ver.weights.media}/{ver.weights.social}/
+                          {ver.weights.spread} · Top{ver.dailyTopN}
+                        </span>
+                        <span>{dateTime(ver.effectiveAt)}</span>
                       </li>
                     ))}
                   </ul>
-                ) : (
-                  <p className="text-muted-foreground">
-                    当前所选题材下暂无候选事件。
-                  </p>
-                )}
-              </div>
-            ) : (
-              <p className="text-xs text-muted-foreground">
-                点击左侧“预览新规则影响”，系统将按真实热点事件与观测数据对比现行规则与草案的排名及预计产出。
-              </p>
-            )}
+                </div>
+              )}
+            </section>
+          </div>
+        ))}
 
-            {versionsQuery.data && versionsQuery.data.length > 0 && (
-              <div className="space-y-2 border-t pt-3 text-xs">
-                <h3 className="font-semibold text-foreground">
-                  规则版本记录（{versionsQuery.data.length}）
-                </h3>
-                <ul className="space-y-1.5 text-muted-foreground tabular-nums">
-                  {versionsQuery.data.slice(0, 6).map((ver) => (
+      {view === 'events' && (
+        <section className="space-y-3 rounded-lg border bg-card p-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold">热点事件与观测</h2>
+              <p className="text-xs text-muted-foreground">
+                打开事件查看观测趋势和原始证据。视频生产使用已核验事件。
+              </p>
+            </div>
+            <Button variant="outline" size="sm" asChild>
+              <Link
+                to={`/studio/rules?${new URLSearchParams({ product: targetProduct, view: 'collection' })}`}
+              >
+                查看采集状态
+              </Link>
+            </Button>
+          </div>
+          {eventsQuery.isPending ? (
+            <Loading />
+          ) : eventsQuery.error ? (
+            <ErrorState
+              error={eventsQuery.error}
+              retry={() => void eventsQuery.refetch()}
+            />
+          ) : !eventsQuery.data?.length ? (
+            <EmptyState
+              title="暂无热点事件"
+              description="录入带来源的事件后，就可以在这里查看观测和证据。"
+            />
+          ) : (
+            <div className="space-y-2.5">
+              {eventsQuery.data.map((ev) => (
+                <div
+                  key={ev.id}
+                  className="flex flex-wrap items-start justify-between gap-3 rounded-md border p-3 text-xs"
+                >
+                  <div className="space-y-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={ev.verified ? 'success' : 'warning'}>
+                        {ev.verified ? '已核验' : '待核验'}
+                      </Badge>
+                      <Badge variant="neutral">
+                        {studioCategoryLabels[ev.category]}
+                      </Badge>
+                      <Badge variant="info">事实 v{ev.factVersion}</Badge>
+                      <Button
+                        variant="link"
+                        size="sm"
+                        className="h-auto whitespace-normal px-0 text-left"
+                        onClick={() => setInspectingEvent(ev)}
+                      >
+                        {ev.title}
+                      </Button>
+                    </div>
+                    <p className="text-muted-foreground">{ev.summary}</p>
+                    <p className="tabular-nums text-muted-foreground">
+                      地区 {ev.region} · 来源 {ev.sources.length} 条 · 观测{' '}
+                      {ev.observationCount} 次 · 更新 {dateTime(ev.updatedAt)}
+                    </p>
+                  </div>
+                  {writable && (
+                    <div className="flex flex-wrap gap-1.5">
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setObservingEvent(ev)}
+                      >
+                        <Activity className="size-3.5" />
+                        记录观测
+                      </Button>
+                      <Button
+                        size="sm"
+                        variant="outline"
+                        onClick={() => setUpdatingFact(ev)}
+                      >
+                        更新事实
+                      </Button>
+                    </div>
+                  )}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+      )}
+
+      <Dialog
+        open={inspectingEvent?.product === targetProduct}
+        onOpenChange={(open) => {
+          if (!open) setInspectingEvent(null);
+        }}
+      >
+        {inspectingEvent?.product === targetProduct && (
+          <DialogContent className="max-h-[90dvh] overflow-y-auto sm:max-w-2xl">
+            <DialogHeader>
+              <DialogTitle>{inspectingEvent.title}</DialogTitle>
+              <DialogDescription>
+                {inspectingEvent.region} ·{' '}
+                {studioCategoryLabels[inspectingEvent.category]} ·{' '}
+                {inspectingEvent.verified ? '已核验' : '待核验'}
+              </DialogDescription>
+            </DialogHeader>
+            <p className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">
+              {inspectingEvent.summary}
+            </p>
+            <EventObservations
+              key={inspectingEvent.id}
+              event={inspectingEvent}
+            />
+            <section className="space-y-1" aria-label="事件来源">
+              <h3 className="text-sm font-semibold">原始来源</h3>
+              {inspectingEvent.sources.length ? (
+                <ul className="space-y-1 text-sm">
+                  {inspectingEvent.sources.map((source, index) => (
                     <li
-                      key={ver.id}
-                      className="flex flex-wrap justify-between gap-2 rounded bg-muted/30 px-2.5 py-1.5"
+                      key={`${source.url}:${index}`}
+                      className="[overflow-wrap:anywhere]"
                     >
-                      <span>
-                        v{ver.version} · 权重 {ver.weights.search}/
-                        {ver.weights.media}/{ver.weights.social}/
-                        {ver.weights.spread} · Top{ver.dailyTopN}
-                      </span>
-                      <span>{dateTime(ver.effectiveAt)}</span>
+                      <a
+                        href={source.url}
+                        target="_blank"
+                        rel="noreferrer"
+                        className="text-primary underline"
+                      >
+                        {source.url}
+                      </a>
                     </li>
                   ))}
                 </ul>
-              </div>
-            )}
-          </section>
-        </div>
-      )}
-
-      <section className="mt-5 space-y-3 rounded-lg border bg-card p-5">
-        <div className="flex flex-wrap items-center justify-between gap-2">
-          <div>
-            <h2 className="text-sm font-semibold">
-              热点事件池与观测数据（规则评估输入源）
-            </h2>
-            <p className="text-xs text-muted-foreground">
-              无来源或事实未核验的事件不得自动出片；核心事实更新将升级事实版本并冻结旧片待复核。
-            </p>
-          </div>
-          {writable && (
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => setCreatingEvent(true)}
-            >
-              <Plus className="size-3.5" />
-              录入事件
-            </Button>
-          )}
-        </div>
-        {eventsQuery.isPending ? (
-          <Loading />
-        ) : !eventsQuery.data?.length ? (
-          <EmptyState
-            title="暂无热点事件"
-            description="录入已核验事件与多维度观测指标后，即可在上方实时预览综合排名与飙升判定。"
-          />
-        ) : (
-          <div className="space-y-2.5">
-            {eventsQuery.data.map((ev) => (
-              <div
-                key={ev.id}
-                className="flex flex-wrap items-start justify-between gap-3 rounded-md border p-3 text-xs"
-              >
-                <div className="space-y-1">
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <Badge variant={ev.verified ? 'success' : 'warning'}>
-                      {ev.verified ? '已核验' : '待核验'}
-                    </Badge>
-                    <Badge variant="neutral">
-                      {studioCategoryLabels[ev.category]}
-                    </Badge>
-                    <Badge variant="info">事实 v{ev.factVersion}</Badge>
-                    <span className="font-medium text-foreground">
-                      {ev.title}
-                    </span>
-                  </div>
-                  <p className="text-muted-foreground">{ev.summary}</p>
-                  <p className="tabular-nums text-muted-foreground">
-                    地区 {ev.region} · 来源 {ev.sources.length} 条 · 观测{' '}
-                    {ev.observationCount} 次 · 更新 {dateTime(ev.updatedAt)}
-                  </p>
-                </div>
-                {writable && (
-                  <div className="flex flex-wrap gap-1.5">
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setObservingEvent(ev)}
-                    >
-                      <Activity className="size-3.5" />
-                      记录观测
-                    </Button>
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      onClick={() => setUpdatingFact(ev)}
-                    >
-                      更新事实
-                    </Button>
-                  </div>
-                )}
-              </div>
-            ))}
-          </div>
+              ) : (
+                <p className="text-sm text-muted-foreground">暂无来源。</p>
+              )}
+            </section>
+          </DialogContent>
         )}
-      </section>
+      </Dialog>
 
       <Dialog open={creatingEvent} onOpenChange={setCreatingEvent}>
         <DialogContent className="sm:max-w-lg">

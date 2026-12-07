@@ -294,6 +294,14 @@ export class StudioController {
     return this.rules.createEvent(parse(studioEventInput, body), req.member.id);
   }
 
+  @Get('events/:id/observations')
+  listObservations(@Param('id') id: string, @Query('product') product: string) {
+    return this.rules.listObservations(
+      parse(productId, product),
+      parse(z.uuid(), id),
+    );
+  }
+
   @Post('events/:id/observations')
   @Roles('admin', 'operator')
   addObservation(

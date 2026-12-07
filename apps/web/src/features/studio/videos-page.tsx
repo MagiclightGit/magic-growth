@@ -192,7 +192,9 @@ export default function StudioVideosPage() {
             <Button variant="outline" size="sm" asChild>
               <Link
                 to={
-                  product ? `/studio/rules?product=${product}` : '/studio/rules'
+                  product
+                    ? `/studio/rules?view=rules&product=${product}`
+                    : '/studio/rules?view=rules'
                 }
               >
                 热度规则
@@ -318,8 +320,8 @@ export default function StudioVideosPage() {
                 <Link
                   to={
                     product
-                      ? `/studio/rules?product=${product}`
-                      : '/studio/rules'
+                      ? `/studio/rules?view=rules&product=${product}`
+                      : '/studio/rules?view=rules'
                   }
                 >
                   配置热度规则

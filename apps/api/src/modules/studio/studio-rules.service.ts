@@ -16,6 +16,7 @@ import {
   type StudioEventFactUpdateInput,
   type StudioEventInput,
   type StudioObservationInput,
+  type StudioObservationItem,
   type StudioRankedEvent,
   type StudioRuleDraftInput,
   type StudioRulePreview,
@@ -461,6 +462,39 @@ export class StudioRulesService {
       capturedAt: created!.capturedAt.toISOString(),
       updatedAt: created!.updatedAt.toISOString(),
     };
+  }
+
+  async listObservations(
+    product: string,
+    eventId: string,
+  ): Promise<StudioObservationItem[]> {
+    await this.access.require(product);
+    const db = this.database.db;
+    const [event] = await db
+      .select({ id: studio.studioEvents.id })
+      .from(studio.studioEvents)
+      .where(
+        and(
+          eq(studio.studioEvents.id, eventId),
+          eq(studio.studioEvents.product, product),
+        ),
+      );
+    if (!event) throw new NotFoundException('热点事件不存在');
+    const observations = studio.studioObservations;
+    const rows = await db
+      .select()
+      .from(observations)
+      .where(eq(observations.eventId, event.id))
+      .orderBy(desc(observations.capturedAt), desc(observations.id))
+      .limit(200);
+    return rows.map(({ id, source, metric, value, windowKey, capturedAt }) => ({
+      id,
+      source,
+      metric,
+      value,
+      windowKey,
+      capturedAt: capturedAt.toISOString(),
+    }));
   }
 
   async addObservation(

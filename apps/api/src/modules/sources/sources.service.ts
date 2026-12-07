@@ -1,11 +1,16 @@
 import {
   ConflictException,
+  ServiceUnavailableException,
   Inject,
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, desc, eq, inArray } from 'drizzle-orm';
-import { canonicalizeUrl, type FeedSourceInput } from '@guangmo/contracts';
+import { and, desc, eq, inArray, isNull, sql } from 'drizzle-orm';
+import {
+  canonicalizeUrl,
+  type FeedSourceInput,
+  type TrendsSourceInput,
+} from '@guangmo/contracts';
 import { collection, growth, requestCollectionRun } from '@guangmo/database';
 import { DatabaseService } from '../../platform/database.module.js';
 import { ProductAccess } from '../products/product-access.service.js';
@@ -19,11 +24,18 @@ export class SourcesService {
     @Inject(ProductAccess) private readonly access: ProductAccess,
   ) {}
 
-  async list() {
+  async list(kind: 'feed' | 'trends' = 'feed') {
     const sources = await this.database.db
       .select()
       .from(feedSources)
-      .where(this.access.condition(feedSources.product))
+      .where(
+        and(
+          this.access.condition(feedSources.product),
+          kind === 'feed'
+            ? isNull(feedSources.trendsKeyword)
+            : sql`${feedSources.trendsKeyword} is not null`,
+        ),
+      )
       .orderBy(feedSources.name, feedSources.id)
       .limit(100);
     if (!sources.length) return [];
@@ -68,13 +80,18 @@ export class SourcesService {
       .limit(20);
   }
 
-  async create(input: FeedSourceInput, actorId: string) {
+  async create(
+    input: FeedSourceInput,
+    actorId: string,
+    trendsKeyword?: string,
+  ) {
     await this.access.require(input.product, true);
     return this.database.db.transaction(async (tx) => {
       const [source] = await tx
         .insert(feedSources)
         .values({
           ...input,
+          trendsKeyword,
           canonicalUrl: canonicalizeUrl(input.url),
           createdBy: actorId,
         })
@@ -90,12 +107,46 @@ export class SourcesService {
     });
   }
 
+  async trends(product: string) {
+    await this.access.require(product);
+    return {
+      configured: Boolean(process.env.APIFY_TOKEN?.trim()),
+      sources: await this.list('trends'),
+    };
+  }
+
+  createTrends(input: TrendsSourceInput, actorId: string) {
+    const { keyword, ...scope } = input;
+    const geo = input.market === 'UK' ? 'GB' : 'US';
+    const url =
+      'https://trends.google.com/trends/explore?' +
+      new URLSearchParams({
+        q: keyword.toLowerCase(),
+        geo,
+        date: 'today 3-m',
+      });
+    return this.create(
+      {
+        ...scope,
+        name: keyword,
+        url,
+        category: 'industry',
+        intervalHours: 24,
+        permissionNote: '通过 Apify Google Trends Scraper 获取公开趋势。',
+      },
+      actorId,
+      keyword,
+    );
+  }
+
   async toggle(
     id: string,
     { enabled, revision }: { enabled: boolean; revision: number },
     actorId: string,
   ) {
     const source = await this.source(id, true);
+    if (enabled && source.trendsKeyword && !process.env.APIFY_TOKEN?.trim())
+      throw new ServiceUnavailableException('Apify 尚未配置');
     return this.database.db.transaction(async (tx) => {
       const [updated] = await tx
         .update(feedSources)
@@ -124,6 +175,8 @@ export class SourcesService {
 
   async collect(id: string, actorId: string) {
     const source = await this.source(id, true);
+    if (source.trendsKeyword && !process.env.APIFY_TOKEN?.trim())
+      throw new ServiceUnavailableException('Apify 尚未配置');
     const run = await requestCollectionRun(
       this.database.db,
       source.id,

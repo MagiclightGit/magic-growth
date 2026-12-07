@@ -10,6 +10,7 @@ import {
   requestCollectionRun,
   type Database,
 } from '@guangmo/database';
+import { collectApifyTrends } from './apify-trends.js';
 import type { ResearchJob } from './research.js';
 
 const { feedSources, collectionRuns } = collection;
@@ -47,8 +48,9 @@ export async function reconcileCollection(
   for (const source of due) await requestCollectionRun(db, source.id);
 
   const runs = await db
-    .select({ id: collectionRuns.id })
+    .select({ id: collectionRuns.id, trendsKeyword: feedSources.trendsKeyword })
     .from(collectionRuns)
+    .innerJoin(feedSources, eq(feedSources.id, collectionRuns.sourceId))
     .where(active)
     .orderBy(collectionRuns.createdAt)
     .limit(30);
@@ -56,7 +58,11 @@ export async function reconcileCollection(
     const jobId = `collect-${run.id}`;
     const job = await queue.getJob(jobId);
     if (!job)
-      await queue.add('collect-feed', { collectionRunId: run.id }, { jobId });
+      await queue.add(
+        'collect-feed',
+        { collectionRunId: run.id },
+        { jobId, ...(run.trendsKeyword ? { attempts: 1 } : {}) },
+      );
     else if (await job.isFailed())
       await failCollection(db, run.id, true, new Error(job.failedReason));
   }
@@ -85,12 +91,18 @@ export async function executeCollection(
   )
     throw new Error('来源已暂停或采集权限已变更');
 
+  const trends = source.trendsKeyword
+    ? await collectApifyTrends(source.trendsKeyword, source.market)
+    : null;
   const signal = AbortSignal.timeout(25000);
-  const feed = await readFeed(source.url, signal).catch((error: unknown) => {
-    if (signal.aborted) throw new Error('来源响应超时，请检查网络或稍后重试');
-    throw error;
-  });
-  if (feed.inspected > 0 && !feed.items.length)
+  const feed = trends
+    ? null
+    : await readFeed(source.url, signal).catch((error: unknown) => {
+        if (signal.aborted)
+          throw new Error('来源响应超时，请检查网络或稍后重试');
+        throw error;
+      });
+  if (feed && feed.inspected > 0 && !feed.items.length)
     throw new Error('订阅源条目缺少可用链接或标题');
   await db.transaction(async (tx) => {
     const [current] = await tx
@@ -112,7 +124,7 @@ export async function executeCollection(
     if (!running) return;
 
     const candidates = [];
-    for (const item of feed.items) {
+    for (const item of feed?.items ?? []) {
       const canonical = canonicalizeUrl(item.url);
       const evidence = item.evidence;
       const payload = candidateInput.parse({
@@ -144,6 +156,33 @@ export async function executeCollection(
         status: evidence.length >= 5 ? 'pending' : 'needs_evidence',
       });
     }
+    for (const item of trends?.rising.slice(0, 5) ?? []) {
+      const url = new URL(source.url);
+      url.searchParams.set('q', item.query);
+      const evidence = `Google Trends｜${source.market}｜近 90 天｜种子词「${source.trendsKeyword}」的相关上升词「${item.query}」，来源标记：${item.label}。`;
+      candidates.push({
+        collectionRunId: id,
+        feedItemKey: canonicalizeUrl(url.href.toLowerCase()),
+        status: 'pending',
+        payload: candidateInput.parse({
+          title: item.query.slice(0, 200).padEnd(2, '词'),
+          summary: evidence,
+          product: source.product,
+          market: source.market,
+          vertical: source.vertical,
+          category: source.category,
+          claimType: 'source_claim',
+          publishedAt: null,
+          language: null,
+          tags: ['搜索趋势'],
+          suggestedAction:
+            '确认搜索意图、检查多周期表现，并核对竞品和用户需求。',
+          sources: [
+            { url: source.url, title: 'Google Trends 相关上升词', evidence },
+          ],
+        }),
+      });
+    }
     const fresh = candidates.length
       ? await tx
           .insert(growth.intelligenceCandidates)
@@ -156,11 +195,12 @@ export async function executeCollection(
       .update(collectionRuns)
       .set({
         status: 'succeeded',
-        discovered: feed.discovered,
+        discovered: trends?.rising.length ?? feed?.discovered ?? 0,
+        trends,
         added: fresh.length,
         completedAt,
         error:
-          feed.discovered > feed.items.length
+          feed && feed.discovered > feed.items.length
             ? `订阅源共 ${feed.discovered} 条，本轮取得 ${feed.items.length} 条有效记录（最多检查 50 条）。`
             : null,
       })

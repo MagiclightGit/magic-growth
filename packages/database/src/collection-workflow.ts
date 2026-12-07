@@ -1,4 +1,4 @@
-import { and, eq, inArray } from 'drizzle-orm';
+import { and, desc, eq, inArray } from 'drizzle-orm';
 import type { Database } from './index.js';
 import { collectionRuns, feedSources } from './schema/collection.js';
 import { user } from './schema/auth.js';
@@ -43,6 +43,29 @@ export async function requestCollectionRun(
           inArray(collectionRuns.status, ['queued', 'running']),
         ),
       );
+    if (source.trendsKeyword && !active) {
+      const [latest] = await tx
+        .select()
+        .from(collectionRuns)
+        .where(eq(collectionRuns.sourceId, source.id))
+        .orderBy(desc(collectionRuns.createdAt))
+        .limit(1);
+      if (
+        latest &&
+        now.getTime() - latest.createdAt.getTime() < 24 * 60 * 60 * 1000
+      ) {
+        if (!actorId)
+          await tx
+            .update(feedSources)
+            .set({
+              nextRunAt: new Date(
+                latest.createdAt.getTime() + 24 * 60 * 60 * 1000,
+              ),
+            })
+            .where(eq(feedSources.id, sourceId));
+        return latest;
+      }
+    }
     if (!actorId)
       await tx
         .update(feedSources)
