@@ -1,7 +1,9 @@
 import { useState, type FormEvent } from 'react';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { useSearchParams } from 'react-router';
 import {
   gmailMailboxCreateInput,
+  gmailMailboxOAuthInput,
   gmailMailboxReplaceInput,
   gmailMailboxUpdateInput,
   type OutreachMailbox,
@@ -36,12 +38,16 @@ type PanelMode =
 export function MailboxStatus({
   mailbox,
   admin,
+  product,
 }: {
   mailbox: OutreachMailbox;
   admin: boolean;
+  product: string;
 }) {
   const client = useQueryClient();
+  const [params] = useSearchParams();
   const [expanded, setExpanded] = useState(false);
+  const [useAppPassword, setUseAppPassword] = useState(false);
   const [panel, setPanel] = useState<PanelMode>(null);
   const [notice, setNotice] = useState('');
   const [formError, setFormError] = useState('');
@@ -88,6 +94,15 @@ export function MailboxStatus({
         `已添加 ${vars.address}，Worker 将在几秒内自动校验 SMTP/IMAP 连接。`,
       );
     },
+  });
+
+  const authorizeGmail = useMutation({
+    mutationFn: (body: ReturnType<typeof gmailMailboxOAuthInput.parse>) =>
+      post<{ url: string }>('/outreach/mailboxes/gmail/oauth', {
+        ...body,
+        product,
+      }),
+    onSuccess: ({ url }) => window.location.assign(url),
   });
 
   const updateGmail = useMutation({
@@ -160,6 +175,7 @@ export function MailboxStatus({
     pauseAll.error ??
     toggleSingle.error ??
     addGmail.error ??
+    authorizeGmail.error ??
     updateGmail.error ??
     replaceGmail.error ??
     removeGmail.error;
@@ -167,12 +183,25 @@ export function MailboxStatus({
   function submitAdd(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     const fields = new FormData(event.currentTarget);
-    const parsed = gmailMailboxCreateInput.safeParse({
+    const values = {
       address: fields.get('address'),
       displayName: fields.get('displayName'),
       appPassword: fields.get('appPassword'),
       dailyLimit: fields.get('dailyLimit'),
-    });
+    };
+    if (!useAppPassword) {
+      const parsed = gmailMailboxOAuthInput.safeParse(values);
+      if (!parsed.success) {
+        setFormError(
+          parsed.error.issues.map((issue) => issue.message).join('；'),
+        );
+        return;
+      }
+      setFormError('');
+      authorizeGmail.mutate(parsed.data);
+      return;
+    }
+    const parsed = gmailMailboxCreateInput.safeParse(values);
     if (!parsed.success) {
       setFormError(parsed.error.issues.map((i) => i.message).join('；'));
       return;
@@ -332,6 +361,27 @@ export function MailboxStatus({
         </p>
       )}
 
+      {admin && params.has('gmailOAuth') && (
+        <p role="status" className="text-xs">
+          {
+            (
+              {
+                connected: 'Google 授权已保存，后台正在检查邮箱连接。',
+                denied:
+                  'Google 授权未完成，请检查 Workspace 应用访问策略或重新授权。',
+                account:
+                  'Google 授权邮箱与填写的发件地址不一致，请选择对应账号。',
+                incomplete:
+                  'Google 未授予完整的收发权限，请重新授权并勾选发信和读信权限。',
+                expired: 'Google 授权会话已过期，请重新发起。',
+                failed:
+                  'Google 邮箱授权失败，请检查 OAuth 客户端配置、Gmail API 和 Workspace 应用访问策略。',
+              } as Record<string, string>
+            )[params.get('gmailOAuth') ?? '']
+          }
+        </p>
+      )}
+
       {admin && panel?.kind === 'add' && (
         <form
           aria-label="添加 Google 发件邮箱"
@@ -349,11 +399,19 @@ export function MailboxStatus({
               取消
             </Button>
           </div>
-          <p className="text-muted-foreground">
-            使用 Google 应用专用密码（SMTP 发信 + IMAP
-            自动收回信）。获取方式：Google 账号 → 安全性 → 开启两步验证 →
-            应用专用密码（16 位），并在 Gmail 设置中开启 IMAP。
-          </p>
+          {!useAppPassword && !mailbox.gmailOAuthConfigured && (
+            <p className="text-muted-foreground">
+              尚未配置 Google 授权客户端。
+            </p>
+          )}
+          <label className="flex items-center gap-2">
+            <input
+              type="checkbox"
+              checked={useAppPassword}
+              onChange={(event) => setUseAppPassword(event.target.checked)}
+            />
+            使用应用专用密码
+          </label>
           <div className="grid gap-2 sm:grid-cols-2 lg:grid-cols-4">
             <label className="grid gap-1">
               <span>Google 邮箱地址</span>
@@ -372,16 +430,18 @@ export function MailboxStatus({
                 placeholder="例如 Aria from MagicTattoo"
               />
             </label>
-            <label className="grid gap-1">
-              <span>16 位应用专用密码</span>
-              <Input
-                name="appPassword"
-                type="password"
-                required
-                autoComplete="new-password"
-                placeholder="xxxx xxxx xxxx xxxx"
-              />
-            </label>
+            {useAppPassword && (
+              <label className="grid gap-1">
+                <span>16 位应用专用密码</span>
+                <Input
+                  name="appPassword"
+                  type="password"
+                  required
+                  autoComplete="new-password"
+                  placeholder="xxxx xxxx xxxx xxxx"
+                />
+              </label>
+            )}
             <label className="grid gap-1">
               <span>单箱每日发信上限</span>
               <Input
@@ -395,8 +455,20 @@ export function MailboxStatus({
             </label>
           </div>
           <div className="flex gap-2">
-            <Button type="submit" size="sm" disabled={addGmail.isPending}>
-              {addGmail.isPending ? '保存中…' : '保存并连接测试'}
+            <Button
+              type="submit"
+              size="sm"
+              disabled={
+                addGmail.isPending ||
+                authorizeGmail.isPending ||
+                (!useAppPassword && !mailbox.gmailOAuthConfigured)
+              }
+            >
+              {addGmail.isPending || authorizeGmail.isPending
+                ? '处理中…'
+                : useAppPassword
+                  ? '保存并连接测试'
+                  : '使用 Google 授权'}
             </Button>
           </div>
         </form>

@@ -232,6 +232,9 @@ export class MailService {
 
     return {
       address: summaryAddresses[0] ?? null,
+      gmailOAuthConfigured: Boolean(
+        env.GMAIL_OAUTH_CLIENT_ID && env.GMAIL_OAUTH_CLIENT_SECRET,
+      ),
       addresses: summaryAddresses,
       creatorDailyLimit:
         sendableItems.length > 0
@@ -310,19 +313,23 @@ export class MailService {
   }
 
   async createGmailMailbox(input: GmailMailboxCreateInput) {
+    return this.saveGmailMailbox(input, input);
+  }
+
+  async saveGmailMailbox(
+    input: Pick<
+      GmailMailboxCreateInput,
+      'address' | 'displayName' | 'dailyLimit'
+    >,
+    credentials: Parameters<typeof encryptMailboxCredentials>[0],
+  ) {
     if (config.addresses.includes(input.address)) {
       throw new ConflictException(
         '该地址已配置在 Resend 发件池中，不能重复添加',
       );
     }
     const encrypted = encryptMailboxCredentials(
-      {
-        appPassword: input.appPassword,
-        smtpHost: input.smtpHost,
-        smtpPort: input.smtpPort,
-        imapHost: input.imapHost,
-        imapPort: input.imapPort,
-      },
+      credentials,
       env.BETTER_AUTH_SECRET,
     );
     const now = new Date();
@@ -348,11 +355,8 @@ export class MailService {
           provider: 'gmail',
           displayName: input.displayName,
           dailyLimit: input.dailyLimit,
-          enabled: true,
-          paused: false,
           status: 'pending',
           error: null,
-          replacedBy: null,
           credentialsEncrypted: encrypted,
           checkedAt: null,
           updatedAt: now,
@@ -724,7 +728,8 @@ export class MailService {
         creatorId: messages.creatorId,
         creatorName: creators.name,
         mailbox: messages.mailbox,
-        subject: messages.subject,
+        sender: replies.sender,
+        subject: sql<string>`coalesce(nullif(${replies.original}->>'subject', ''), ${messages.subject})`,
         receivedAt: replies.receivedAt,
         excerpt: sql<string>`left(${replies.body}, 240)`,
         category: replies.category,
@@ -758,6 +763,51 @@ export class MailService {
       )
       .orderBy(desc(replies.receivedAt), desc(replies.id))
       .limit(50);
+  }
+
+  async replyPreview(product: string, id: string) {
+    const [reply] = await this.database.db
+      .select({
+        sender: replies.sender,
+        recipient: messages.mailbox,
+        occurredAt: replies.receivedAt,
+        original: replies.original,
+        savedExcerpt: replies.body,
+      })
+      .from(replies)
+      .innerJoin(messages, eq(messages.id, replies.rootId))
+      .where(and(eq(replies.id, id), eq(messages.product, product)));
+    if (!reply) throw new NotFoundException('回信不存在');
+    return reply;
+  }
+
+  async sentMailPreview(product: string, id: string) {
+    const [mail] = await this.database.db
+      .select({
+        sender: messages.mailbox,
+        recipient: messages.recipient,
+        occurredAt: messages.sentAt,
+        subject: messages.subject,
+        text: messages.body,
+        html: messages.htmlBody,
+      })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.product, product),
+          eq(messages.id, id),
+          eq(messages.status, 'sent'),
+          eq(messages.creatorOutreach, true),
+          isNull(messages.parentId),
+        ),
+      );
+    if (!mail) throw new NotFoundException('已发送的首封邮件不存在');
+    const { subject, text, html, ...metadata } = mail;
+    return {
+      ...metadata,
+      original: { subject, text, html, truncated: false },
+      savedExcerpt: '',
+    };
   }
 
   async reviewReply(
@@ -923,13 +973,16 @@ export class MailService {
           .where(
             and(
               eq(messages.creatorOutreach, true),
-              sql`coalesce(${messages.sentAt}, ${messages.attemptedAt}) >= date_trunc('day', now(), 'Asia/Shanghai')`,
-              inArray(messages.status, [
-                'sent',
-                'sending',
-                'uncertain',
-                'queued',
-              ]),
+              or(
+                and(
+                  eq(messages.status, 'queued'),
+                  sql`${messages.sendAt} < date_trunc('day', now(), 'Asia/Shanghai') + interval '24 hours'`,
+                ),
+                and(
+                  inArray(messages.status, ['sent', 'sending', 'uncertain']),
+                  sql`coalesce(${messages.sentAt}, ${messages.attemptedAt}) >= date_trunc('day', now(), 'Asia/Shanghai')`,
+                ),
+              ),
             ),
           )
           .groupBy(messages.mailbox),
@@ -1004,10 +1057,16 @@ export class MailService {
         }
         chosen = matched;
       } else {
-        // Load-balance: pick lowest (todayLoad / limit) ratio, tie-breaking randomly
-        const scored = candidates.map((c) => ({
-          ...c,
-          ratio: (loadByAddr.get(c.address) ?? 0) / c.limit,
+        const resendLoad = config.addresses.reduce(
+          (sum, address) => sum + (loadByAddr.get(address) ?? 0),
+          0,
+        );
+        const scored = candidates.map((candidate) => ({
+          ...candidate,
+          ratio:
+            candidate.provider === 'resend'
+              ? resendLoad / Math.max(1, config.creatorDailyLimit)
+              : (loadByAddr.get(candidate.address) ?? 0) / candidate.limit,
         }));
         const minRatio = Math.min(...scored.map((s) => s.ratio));
         const tied = scored.filter((s) => Math.abs(s.ratio - minRatio) < 0.001);
@@ -1096,6 +1155,7 @@ export class MailService {
           product,
           actorId,
           mailbox: chosen.address,
+          autoMailbox: confirmed && !preferredMailbox,
           provider: chosen.provider,
           creatorOutreach: confirmed,
         })

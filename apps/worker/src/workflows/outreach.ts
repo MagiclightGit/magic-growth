@@ -1,4 +1,14 @@
-import { and, asc, eq, inArray, lte, or, sql, type SQL } from 'drizzle-orm';
+import {
+  and,
+  asc,
+  eq,
+  inArray,
+  isNull,
+  lte,
+  or,
+  sql,
+  type SQL,
+} from 'drizzle-orm';
 import {
   auth,
   canAccessProduct,
@@ -20,13 +30,73 @@ import {
   replyAddress,
   replyReferences,
 } from './resend.js';
-import { GmailSmtpImapClient, GmailTransportError } from './gmail.js';
+import {
+  GmailSmtpImapClient,
+  GmailTransportError,
+  type GmailClient,
+} from './gmail.js';
+import { GmailApiClient } from './gmail-api.js';
+import { replyOriginal } from './reply-original.js';
 
 const { creators, mailboxes, messages, replies, unsubscribes } = outreach;
 const config = outreachMailConfig(process.env);
 type Mail = typeof messages.$inferSelect;
 type MailboxRow = typeof mailboxes.$inferSelect;
 type Transaction = Parameters<Parameters<Database['transaction']>[0]>[0];
+
+async function rerouteOutreachJob(tx: Transaction, job: Mail) {
+  if (
+    !job.autoMailbox ||
+    job.parentId ||
+    job.status !== 'queued' ||
+    job.attemptedAt ||
+    job.messageId ||
+    job.gmailId ||
+    job.resendId
+  )
+    return false;
+  const {
+    rows: [target],
+  } = await tx.execute<{ address: string; provider: Mail['provider'] }>(sql`
+    select candidate.address, candidate.provider
+    from ${mailboxes} candidate
+    cross join lateral (
+      select count(*) filter (where usage.status in ('sent', 'sending', 'uncertain')
+        and coalesce(usage.sent_at, usage.attempted_at) >= date_trunc('day', now(), 'Asia/Shanghai')) as used,
+        count(*) filter (where usage.status = 'queued' and usage.send_at <= now()) as queued
+      from ${messages} usage
+      where usage.creator_outreach and usage.provider = candidate.provider
+        and (candidate.provider = 'resend' or usage.mailbox = candidate.address)
+    ) load
+    cross join lateral (
+      select case when candidate.provider = 'resend' then ${config.creatorDailyLimit}::int
+                  else candidate.daily_limit end as daily_limit
+    ) quota
+    where candidate.enabled and not candidate.paused and candidate.status = 'connected'
+      and ((candidate.provider = 'gmail' and candidate.credentials_encrypted is not null
+        and candidate.address <> ${job.mailbox})
+        or (candidate.provider = 'resend' and ${job.provider} <> 'resend'
+          and candidate.address = any(${sql.param(config.addresses)}::text[])))
+      and load.used < quota.daily_limit
+    order by (load.used + load.queued)::numeric / nullif(quota.daily_limit, 0), random()
+    limit 1
+  `);
+  if (!target) return false;
+  await tx
+    .update(messages)
+    .set({
+      mailbox: target.address,
+      provider: target.provider,
+      status: 'queued',
+      sendAt: job.sendAt,
+      error: null,
+      attemptedAt: null,
+      checkedAt: null,
+      retryApproved: false,
+    })
+    .where(eq(messages.id, job.id));
+  return true;
+}
 
 export async function reconcileOutreach(db: Database) {
   await reconcileResendOutreach(db).catch((error: unknown) =>
@@ -161,7 +231,7 @@ function nextSendWindow(plan: OutreachFollowupPlan, since: SQL, days = 0) {
 async function recordSent(
   db: Transaction,
   job: Mail,
-  meta: { resendId?: string; messageId?: string },
+  meta: { resendId?: string; messageId?: string; gmailId?: string },
 ) {
   const sentAt = new Date();
   const [sent] = await db
@@ -170,6 +240,7 @@ async function recordSent(
       status: 'sent',
       ...(meta.resendId ? { resendId: meta.resendId } : {}),
       ...(meta.messageId ? { messageId: meta.messageId } : {}),
+      ...(meta.gmailId ? { gmailId: meta.gmailId } : {}),
       sentAt,
       error: null,
       retryApproved: false,
@@ -261,11 +332,29 @@ async function pollReplies(
         .filter((address) => addresses.includes(address));
       if (!deliveredTo.length) continue;
       const [existing] = await db
-        .select({ id: replies.id })
+        .select({
+          id: replies.id,
+          hasOriginal: sql<boolean>`${replies.original} is not null`,
+        })
         .from(replies)
         .where(eq(replies.externalId, 'resend:' + received.id))
         .limit(1);
-      if (existing) continue;
+      if (existing) {
+        if (!existing.hasOriginal) {
+          const full = await resend.readReceived(received.id);
+          await db
+            .update(replies)
+            .set({
+              original: replyOriginal(
+                full.subject ?? undefined,
+                full.text,
+                full.html,
+              ),
+            })
+            .where(and(eq(replies.id, existing.id), isNull(replies.original)));
+        }
+        continue;
+      }
       const candidates = await db
         .select()
         .from(messages)
@@ -300,6 +389,11 @@ async function pollReplies(
               externalId: 'resend:' + received.id,
               sender,
               body,
+              original: replyOriginal(
+                full.subject ?? undefined,
+                full.text,
+                full.html,
+              ),
               receivedAt: received.created_at,
             })
             .onConflictDoNothing();
@@ -395,7 +489,14 @@ async function dispatch(db: Database, resend: ResendOutreach, job: Mail) {
       retryApproved: false,
       error: null,
     })
-    .where(and(eq(messages.id, job.id), eq(messages.status, job.status)))
+    .where(
+      and(
+        eq(messages.id, job.id),
+        eq(messages.status, job.status),
+        eq(messages.mailbox, job.mailbox),
+        lte(messages.sendAt, new Date()),
+      ),
+    )
     .returning({ id: messages.id });
   if (!claimed.length) return;
 
@@ -499,6 +600,7 @@ async function dispatch(db: Database, resend: ResendOutreach, job: Mail) {
           ),
         );
       if ((usage?.count ?? 0) >= config.creatorDailyLimit) {
+        if (await rerouteOutreachJob(tx, job)) return;
         await tx
           .update(messages)
           .set({
@@ -652,27 +754,37 @@ async function reconcileSingleGmailMailbox(
           updatedAt: new Date(),
           ...extra,
         })
-        .where(eq(mailboxes.address, row.address));
+        .where(
+          and(
+            eq(mailboxes.address, row.address),
+            row.credentialsEncrypted
+              ? eq(mailboxes.credentialsEncrypted, row.credentialsEncrypted)
+              : isNull(mailboxes.credentialsEncrypted),
+          ),
+        );
 
     if (!secret || !row.credentialsEncrypted) {
       await updateState(
         'unconfigured',
-        '缺少发件箱凭据或加密密钥，请重新保存应用专用密码',
+        '缺少发件箱凭据或加密密钥，请重新连接 Google 邮箱',
       );
       return;
     }
 
-    let client: GmailSmtpImapClient;
+    let client: GmailClient;
     try {
       const credentials = decryptMailboxCredentials(
         row.credentialsEncrypted,
         secret,
       );
-      client = new GmailSmtpImapClient({
-        address: row.address,
-        displayName: row.displayName,
-        credentials,
-      });
+      client =
+        'refreshToken' in credentials || 'delegated' in credentials
+          ? new GmailApiClient(row.address, row.displayName, credentials)
+          : new GmailSmtpImapClient({
+              address: row.address,
+              displayName: row.displayName,
+              credentials,
+            });
     } catch (error) {
       await updateState(
         'failed',
@@ -749,7 +861,7 @@ async function reconcileSingleGmailMailbox(
 
 async function pollGmailReplies(
   db: Database,
-  client: GmailSmtpImapClient,
+  client: GmailClient,
   mailbox: MailboxRow,
 ) {
   const now = new Date();
@@ -761,35 +873,78 @@ async function pollGmailReplies(
   for (const received of incoming) {
     if (!received.references.size) continue;
     const [existing] = await db
-      .select({ id: replies.id })
+      .select({
+        id: replies.id,
+        hasOriginal: sql<boolean>`${replies.original} is not null`,
+      })
       .from(replies)
       .where(eq(replies.externalId, received.externalId))
       .limit(1);
-    if (existing) continue;
+    if (existing) {
+      if (!existing.hasOriginal && received.original) {
+        await db
+          .update(replies)
+          .set({ original: received.original })
+          .where(and(eq(replies.id, existing.id), isNull(replies.original)));
+      }
+      continue;
+    }
 
-    const candidates = await db
-      .select()
-      .from(messages)
-      .where(
-        and(
-          eq(messages.provider, 'gmail'),
-          eq(messages.mailbox, mailbox.address),
-          eq(messages.recipient, received.sender),
-          eq(messages.status, 'sent'),
-          lte(messages.sentAt, received.receivedAt),
-        ),
-      );
-    if (!candidates.length) continue;
+    const sentTo = (recipients: string[]) =>
+      db
+        .select()
+        .from(messages)
+        .where(
+          and(
+            eq(messages.provider, 'gmail'),
+            eq(messages.mailbox, mailbox.address),
+            inArray(messages.recipient, recipients),
+            eq(messages.status, 'sent'),
+            lte(messages.sentAt, received.receivedAt),
+          ),
+        );
 
     const roots = new Set<string>();
-    for (const mail of candidates) {
+    for (const mail of await sentTo([received.sender])) {
       if (mail.messageId && received.references.has(mail.messageId)) {
         roots.add(mail.parentId ?? mail.id);
       }
     }
+    const repairedIds = new Map<string, string>();
+    if (!roots.size && client.sentReferences) {
+      const sentCopies = await client.sentReferences(received);
+      if (!sentCopies.length) continue;
+      const candidates = await sentTo([
+        ...new Set(sentCopies.map((copy) => copy.recipient)),
+      ]);
+      for (const copy of sentCopies) {
+        const matches = candidates.filter(
+          (mail) =>
+            mail.recipient === copy.recipient &&
+            (mail.gmailId
+              ? mail.gmailId === copy.gmailId
+              : mail.subject === copy.subject &&
+                mail.attemptedAt &&
+                mail.sentAt &&
+                copy.sentAt.getTime() >= mail.attemptedAt.getTime() - 60_000 &&
+                copy.sentAt.getTime() <= mail.sentAt.getTime() + 60_000),
+        );
+        const [match] = matches;
+        if (matches.length !== 1 || !match) continue;
+        roots.add(match.parentId ?? match.id);
+        repairedIds.set(match.id, copy.messageId);
+      }
+      if (roots.size !== 1) continue;
+    }
     if (!roots.size) continue;
 
     await db.transaction(async (tx) => {
+      for (const [mailId, messageId] of repairedIds) {
+        await tx
+          .update(messages)
+          .set({ messageId })
+          .where(eq(messages.id, mailId));
+      }
       for (const rootId of roots) {
         await tx
           .insert(replies)
@@ -798,6 +953,7 @@ async function pollGmailReplies(
             externalId: received.externalId,
             sender: received.sender,
             body: received.body,
+            original: received.original,
             receivedAt: received.receivedAt,
           })
           .onConflictDoNothing();
@@ -827,7 +983,7 @@ async function pollGmailReplies(
 
 async function dispatchGmail(
   db: Database,
-  client: GmailSmtpImapClient,
+  client: GmailClient,
   mailboxRow: MailboxRow,
   job: Mail,
 ) {
@@ -858,7 +1014,14 @@ async function dispatchGmail(
       retryApproved: false,
       error: null,
     })
-    .where(and(eq(messages.id, job.id), eq(messages.status, job.status)))
+    .where(
+      and(
+        eq(messages.id, job.id),
+        eq(messages.status, job.status),
+        eq(messages.mailbox, job.mailbox),
+        lte(messages.sendAt, new Date()),
+      ),
+    )
     .returning({ id: messages.id });
   if (!claimed.length) return;
 
@@ -906,7 +1069,12 @@ async function dispatchGmail(
         return;
       }
     }
-    if (!mailbox || !mailbox.enabled || mailbox.paused) {
+    if (
+      !mailbox ||
+      !mailbox.enabled ||
+      mailbox.paused ||
+      mailbox.credentialsEncrypted !== mailboxRow.credentialsEncrypted
+    ) {
       await tx
         .update(messages)
         .set({
@@ -965,6 +1133,7 @@ async function dispatchGmail(
           ),
         );
       if ((usage?.count ?? 0) >= mailbox.dailyLimit) {
+        if (await rerouteOutreachJob(tx, job)) return;
         await tx
           .update(messages)
           .set({
@@ -1047,7 +1216,7 @@ async function dispatchGmail(
       }
     }
 
-    let result: { messageId: string };
+    let result: Awaited<ReturnType<GmailClient['send']>>;
     try {
       result = await client.send(job, parentMessageId ?? undefined);
     } catch (error) {
@@ -1058,7 +1227,7 @@ async function dispatchGmail(
       await update('uncertain', unknownGmailSend);
       return;
     }
-    await recordSent(tx, job, { messageId: result.messageId });
+    await recordSent(tx, job, result);
   });
   if (providerError) throw providerError;
 }

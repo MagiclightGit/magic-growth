@@ -266,7 +266,10 @@ export const outreachSendInput = z.object({
   followupPlan: outreachFollowupPlan.optional(),
 });
 export const outreachBatchSendInput = z.object({
-  creatorIds: z.array(z.uuid()).min(1, '请至少选择一位创作者').max(50),
+  creatorIds: z
+    .array(z.uuid())
+    .min(1, '请至少选择一位创作者')
+    .max(500, '单次最多可为 500 位创作者排期发信'),
   confirmed: z.literal(true),
   scheduleMode: z
     .enum(['eastern_random', 'immediate'])
@@ -353,12 +356,27 @@ export type OutreachInboxItem = {
   creatorId: string;
   creatorName: string;
   mailbox: string;
+  sender: string;
   subject: string;
   receivedAt: string;
   excerpt: string;
   category: ReplyCategory | null;
   ownerId: string | null;
   ownerName: string | null;
+};
+export type OutreachReplyOriginal = {
+  subject: string | null;
+  text: string;
+  html: string | null;
+  truncated: boolean;
+};
+
+export type OutreachMailPreview = {
+  sender: string;
+  recipient: string;
+  occurredAt: string | null;
+  original: OutreachReplyOriginal | null;
+  savedExcerpt: string;
 };
 export type OutreachToday = {
   newCreators: number;
@@ -378,13 +396,24 @@ export type CreatorPoolSummary = {
   withEmail: number;
   readyToSend: number;
   contacted: number;
+  sent: number;
   missingEmail: number;
   todayWithEmail: number;
   dailyEmailGoal: number;
 };
 
-export type CreatorOutreachState =
-  'unsent' | 'queued' | 'sending' | 'sent' | 'failed' | 'stopped' | 'uncertain';
+export const creatorOutreachStatus = z.enum([
+  'unsent',
+  'queued',
+  'sending',
+  'sent',
+  'failed',
+  'stopped',
+  'uncertain',
+  'contacted',
+]);
+export type CreatorOutreachStatus = z.infer<typeof creatorOutreachStatus>;
+export type CreatorOutreachState = Exclude<CreatorOutreachStatus, 'contacted'>;
 
 export type Creator = {
   id: string;
@@ -399,6 +428,8 @@ export type Creator = {
   hasContact?: boolean;
   unsubscribed?: boolean;
   outreachState?: CreatorOutreachState;
+  outreachSentAt?: string | null;
+  sentMail?: { id: string; subject: string; excerpt: string } | null;
   deletedAt?: string | null;
 };
 export type CsvRow = {
@@ -471,6 +502,7 @@ export type OutreachMailbox = {
   creatorDailyLimit: number;
   resendDailyLimit: number;
   mailboxes: OutreachMailboxItem[];
+  gmailOAuthConfigured?: boolean;
 };
 
 const gmailAppPassword = z
@@ -494,11 +526,14 @@ const mailboxDisplayName = z
   )
   .default('');
 
-export const gmailMailboxCreateInput = z.object({
+export const gmailMailboxOAuthInput = z.object({
   address: outreachEmail,
   displayName: mailboxDisplayName,
-  appPassword: gmailAppPassword,
   dailyLimit: z.coerce.number().int().min(1).max(200).default(40),
+});
+
+export const gmailMailboxCreateInput = gmailMailboxOAuthInput.extend({
+  appPassword: gmailAppPassword,
   smtpHost: z.string().trim().min(1).max(200).default('smtp.gmail.com'),
   smtpPort: z.coerce.number().int().min(1).max(65535).default(465),
   imapHost: z.string().trim().min(1).max(200).default('imap.gmail.com'),

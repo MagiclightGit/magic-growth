@@ -9,9 +9,11 @@ import {
 import {
   canWrite,
   creatorInput,
+  creatorOutreachStatus,
   type Creator,
   type CreatorEnrichEmailsResult,
   type CreatorOutreachState,
+  type CreatorOutreachStatus,
   type CreatorPoolSummary,
   type CsvBatch,
   type CsvRow,
@@ -43,6 +45,7 @@ import { CreatorDetail, MailboxStatus, TemplateLibrary } from './outreach-mail';
 import { BatchSendPanel } from './outreach-batch-send';
 import { YouTubeDiscovery } from './youtube-discovery';
 import { OutreachInbox } from './outreach-inbox';
+import { MailPreview } from './outreach-mail-preview';
 import { OutreachCapacity } from './outreach-capacity';
 import { DiscoveryRules } from './discovery-rules';
 import { OutreachToday } from './outreach-today';
@@ -59,6 +62,9 @@ const outreachStateMeta: Record<
   stopped: ['已停发', 'neutral'],
   uncertain: ['待核对', 'warning'],
 };
+
+const canStartOutreach = (state: CreatorOutreachState | undefined) =>
+  state === 'unsent' || state === 'failed' || state === 'stopped';
 
 export default function OutreachPage() {
   const { active, product } = useProducts();
@@ -84,12 +90,14 @@ export default function OutreachPage() {
   const contactParam = params.get('contact');
   const contactTab: 'available' | 'missing' =
     contactParam === 'missing' ? 'missing' : 'available';
-  const outreachParam = params.get('outreachStatus');
-  const outreachStatus: '' | 'unsent' | 'contacted' =
-    contactTab === 'available' &&
-    (outreachParam === 'unsent' || outreachParam === 'contacted')
-      ? outreachParam
+  const outreachParam = creatorOutreachStatus.safeParse(
+    params.get('outreachStatus'),
+  );
+  const outreachStatus =
+    contactTab === 'available' && outreachParam.success
+      ? outreachParam.data
       : '';
+  const showingSent = outreachStatus === 'sent';
   const [form, setForm] = useState<
     'link' | 'csv' | 'youtube' | 'templates' | 'batch-send' | null
   >(null);
@@ -110,7 +118,7 @@ export default function OutreachPage() {
       const search = new URLSearchParams();
       if (pageParam) search.set('before', pageParam);
       if (query) search.set('q', query);
-      search.set('contact', contactTab);
+      if (!showingSent) search.set('contact', contactTab);
       if (outreachStatus) search.set('outreachStatus', outreachStatus);
       return api<Creator[]>(`${base}/creators?${search}`);
     },
@@ -146,6 +154,7 @@ export default function OutreachPage() {
       });
       void client.invalidateQueries({ queryKey: ['outreach-detail', base] });
       void client.invalidateQueries({ queryKey: ['outreach-today', base] });
+      void client.invalidateQueries({ queryKey: ['outreach-inbox', base] });
       void client.invalidateQueries({ queryKey: ['outreach-mailbox'] });
     };
     stream.addEventListener('messages-changed', refreshMailState);
@@ -188,8 +197,9 @@ export default function OutreachPage() {
     setSelectedIds([]);
     setBatchResult(null);
   }
-  function changeOutreachStatus(nextStatus: '' | 'unsent' | 'contacted') {
+  function changeOutreachStatus(nextStatus: '' | CreatorOutreachStatus) {
     const next = new URLSearchParams(params);
+    next.delete('contact');
     if (nextStatus) next.set('outreachStatus', nextStatus);
     else next.delete('outreachStatus');
     setParams(next);
@@ -212,16 +222,15 @@ export default function OutreachPage() {
   });
   const rows = list.data?.pages.flat() ?? [];
   const unsentRowIds = rows
-    .filter(
-      (row) =>
-        !row.unsubscribed && (row.outreachState ?? 'unsent') === 'unsent',
-    )
+    .filter((row) => !row.unsubscribed && canStartOutreach(row.outreachState))
     .map((row) => row.id);
   const selectedUnsentIds = selectedIds.filter((id) =>
     unsentRowIds.includes(id),
   );
   const allUnsentSelected =
     unsentRowIds.length > 0 && selectedUnsentIds.length === unsentRowIds.length;
+  const showBatchSelection =
+    writable && contactTab === 'available' && !showingSent;
 
   return (
     <div className="min-w-0 space-y-3">
@@ -236,7 +245,9 @@ export default function OutreachPage() {
           </Button>
         }
       />
-      {mailbox.data && <MailboxStatus mailbox={mailbox.data} admin={admin} />}
+      {mailbox.data && (
+        <MailboxStatus mailbox={mailbox.data} admin={admin} product={product} />
+      )}
       {mailbox.error && (
         <ErrorState
           error={mailbox.error}
@@ -307,10 +318,12 @@ export default function OutreachPage() {
                     <button
                       type="button"
                       aria-current={
-                        contactTab === 'available' ? 'page' : undefined
+                        contactTab === 'available' && !showingSent
+                          ? 'page'
+                          : undefined
                       }
                       className={`-mb-[9px] border-b-2 px-3 py-1.5 text-[13px] ${
-                        contactTab === 'available'
+                        contactTab === 'available' && !showingSent
                           ? 'border-primary font-semibold text-primary'
                           : 'border-transparent text-muted-foreground hover:text-foreground'
                       }`}
@@ -318,6 +331,21 @@ export default function OutreachPage() {
                     >
                       可发信（已有邮箱
                       {summary.data ? ` · ${summary.data.withEmail}` : ''}）
+                    </button>
+                    <button
+                      type="button"
+                      aria-current={showingSent ? 'page' : undefined}
+                      className={`-mb-[9px] border-b-2 px-3 py-1.5 text-[13px] ${
+                        showingSent
+                          ? 'border-primary font-semibold text-primary'
+                          : 'border-transparent text-muted-foreground hover:text-foreground'
+                      }`}
+                      onClick={() => changeOutreachStatus('sent')}
+                    >
+                      已发送
+                      {summary.data?.sent !== undefined
+                        ? `（${summary.data.sent}）`
+                        : ''}
                     </button>
                     <button
                       type="button"
@@ -441,7 +469,7 @@ export default function OutreachPage() {
                           value={outreachStatus}
                           onChange={(event) =>
                             changeOutreachStatus(
-                              event.target.value as '' | 'unsent' | 'contacted',
+                              event.target.value as '' | CreatorOutreachStatus,
                             )
                           }
                           className="block h-8 rounded-md border border-input bg-card px-2 text-sm"
@@ -451,15 +479,22 @@ export default function OutreachPage() {
                             {summary.data ? ` (${summary.data.withEmail})` : ''}
                           </option>
                           <option value="unsent">
-                            仅待首封
+                            可发首封
                             {summary.data
                               ? ` (${summary.data.readyToSend})`
                               : ''}
                           </option>
                           <option value="contacted">
-                            已排期 / 已发送
+                            已排期或已处理
                             {summary.data ? ` (${summary.data.contacted})` : ''}
                           </option>
+                          {Object.entries(outreachStateMeta)
+                            .filter(([state]) => state !== 'unsent')
+                            .map(([state, [label]]) => (
+                              <option key={state} value={state}>
+                                {label}
+                              </option>
+                            ))}
                         </select>
                       </div>
                     )}
@@ -681,8 +716,8 @@ export default function OutreachPage() {
                 <Table className="table-fixed">
                   <TableHeader>
                     <TableRow className="bg-muted/60">
-                      {writable && contactTab === 'available' && (
-                        <TableHead className="w-10">
+                      {showBatchSelection && (
+                        <TableHead className="w-8 px-2 sm:w-10 sm:px-3">
                           <input
                             type="checkbox"
                             aria-label="全选本页待首封创作者"
@@ -696,13 +731,28 @@ export default function OutreachPage() {
                           />
                         </TableHead>
                       )}
-                      <TableHead className="w-2/5">创作者</TableHead>
-                      <TableHead className="w-24">来源</TableHead>
-                      <TableHead>
+                      <TableHead
+                        className={showingSent ? 'w-[24%]' : 'w-[30%] sm:w-2/5'}
+                      >
+                        创作者
+                      </TableHead>
+                      {!showingSent && (
+                        <TableHead className="hidden w-24 md:table-cell">
+                          来源
+                        </TableHead>
+                      )}
+                      <TableHead
+                        className={
+                          showingSent
+                            ? 'hidden w-[22%] md:table-cell'
+                            : undefined
+                        }
+                      >
                         {contactTab === 'available' ? '商务邮箱' : '邮箱状态'}
                       </TableHead>
+                      {showingSent && <TableHead>已发送内容</TableHead>}
                       {contactTab === 'available' && (
-                        <TableHead className="w-28">建联进度</TableHead>
+                        <TableHead className="w-26 sm:w-28">建联进度</TableHead>
                       )}
                     </TableRow>
                   </TableHeader>
@@ -711,15 +761,14 @@ export default function OutreachPage() {
                       const state: CreatorOutreachState =
                         row.outreachState ?? 'unsent';
                       const selectable =
-                        writable &&
-                        contactTab === 'available' &&
-                        state === 'unsent' &&
+                        showBatchSelection &&
+                        canStartOutreach(row.outreachState) &&
                         !row.unsubscribed;
                       const checked = selectedUnsentIds.includes(row.id);
                       return (
                         <TableRow key={row.id}>
-                          {writable && contactTab === 'available' && (
-                            <TableCell>
+                          {showBatchSelection && (
+                            <TableCell className="px-2 sm:px-3">
                               <input
                                 type="checkbox"
                                 aria-label={`选择 ${row.name || row.link}`}
@@ -745,14 +794,22 @@ export default function OutreachPage() {
                               {row.name || row.link}
                             </Button>
                           </TableCell>
-                          <TableCell>
-                            {row.youtubeSource
-                              ? 'YouTube'
-                              : row.batchId
-                                ? 'CSV'
-                                : '手动录入'}
-                          </TableCell>
-                          <TableCell className="whitespace-normal break-all">
+                          {!showingSent && (
+                            <TableCell className="hidden md:table-cell">
+                              {row.youtubeSource
+                                ? 'YouTube'
+                                : row.batchId
+                                  ? 'CSV'
+                                  : '手动录入'}
+                            </TableCell>
+                          )}
+                          <TableCell
+                            className={
+                              showingSent
+                                ? 'hidden whitespace-normal break-all md:table-cell'
+                                : 'whitespace-normal break-all'
+                            }
+                          >
                             {(row.hasContact ?? Boolean(row.email)) ? (
                               <span className="text-xs text-foreground">
                                 {row.email || '已登记'}
@@ -763,14 +820,37 @@ export default function OutreachPage() {
                               </span>
                             )}
                           </TableCell>
+                          {showingSent && (
+                            <TableCell className="whitespace-normal [overflow-wrap:anywhere]">
+                              {row.sentMail ? (
+                                <MailPreview
+                                  endpoint={`${base}/sent-mail/${row.sentMail.id}`}
+                                  row={row.sentMail}
+                                  sent
+                                />
+                              ) : (
+                                <span className="text-muted-foreground">
+                                  暂无邮件内容
+                                </span>
+                              )}
+                            </TableCell>
+                          )}
                           {contactTab === 'available' && (
                             <TableCell>
-                              {row.unsubscribed ? (
-                                <Badge variant="neutral">已退订</Badge>
-                              ) : (
-                                <Badge variant={outreachStateMeta[state][1]}>
-                                  {outreachStateMeta[state][0]}
-                                </Badge>
+                              <div className="flex flex-wrap items-center gap-1">
+                                {row.outreachState && (
+                                  <Badge variant={outreachStateMeta[state][1]}>
+                                    {outreachStateMeta[state][0]}
+                                  </Badge>
+                                )}
+                                {row.unsubscribed && (
+                                  <Badge variant="neutral">已退订</Badge>
+                                )}
+                              </div>
+                              {row.outreachSentAt && (
+                                <div className="mt-1 whitespace-nowrap text-xs text-muted-foreground tabular-nums">
+                                  {dateTime(row.outreachSentAt)}
+                                </div>
                               )}
                             </TableCell>
                           )}

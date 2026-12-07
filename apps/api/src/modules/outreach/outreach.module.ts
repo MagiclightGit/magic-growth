@@ -20,6 +20,7 @@ import { fromNodeHeaders } from 'better-auth/node';
 import {
   creatorCsv,
   creatorEngagementInput,
+  creatorOutreachStatus,
   discoveryBriefInput,
   discoveryRuleInput,
   discoveryRuleUpdate,
@@ -47,6 +48,14 @@ import { MailService } from './mail.service.js';
 import { YouTubeService } from './youtube.service.js';
 import { DiscoveryService } from './discovery.service.js';
 import { MessageEventsService } from './message-events.service.js';
+import { env } from '../../config/env.js';
+import {
+  GmailOAuthService,
+  gmailOAuthCookie,
+  gmailOAuthLifetime,
+  gmailOAuthPath,
+  gmailOAuthStartInput,
+} from './gmail-oauth.service.js';
 
 @Controller('outreach')
 class OutreachController {
@@ -59,6 +68,7 @@ class OutreachController {
     @Inject(MessageEventsService)
     private readonly messageEvents: MessageEventsService,
     @Inject(AuthService) private readonly auth: AuthService,
+    @Inject(GmailOAuthService) private readonly gmailOAuth: GmailOAuthService,
   ) {}
 
   private async require(raw: string, write = false) {
@@ -127,6 +137,61 @@ class OutreachController {
     return this.mail.createGmailMailbox(parse(gmailMailboxCreateInput, body));
   }
 
+  @Post('mailboxes/gmail/oauth')
+  @Roles('admin')
+  async startGmailOAuth(
+    @Req() req: AuthRequest,
+    @Body() body: unknown,
+    @Res({ passthrough: true }) res: Response,
+  ) {
+    if (req.get('origin') !== new URL(env.WEB_ORIGIN).origin)
+      throw new ForbiddenException('请从中台页面发起 Google 授权');
+    const input = parse(gmailOAuthStartInput, body);
+    await this.require(input.product, true);
+    const { url, cookie } = this.gmailOAuth.start(input, req.member.id);
+    res.cookie(gmailOAuthCookie, cookie, {
+      httpOnly: true,
+      secure: env.WEB_ORIGIN.startsWith('https:'),
+      sameSite: 'lax',
+      path: gmailOAuthPath,
+      maxAge: gmailOAuthLifetime,
+    });
+    return { url };
+  }
+
+  @Get('mailboxes/gmail/oauth/callback')
+  @Roles('admin')
+  async finishGmailOAuth(@Req() req: AuthRequest, @Res() res: Response) {
+    const cookie = req.headers.cookie
+      ?.split(/;\s*/)
+      .find((part) => part.startsWith(gmailOAuthCookie + '='))
+      ?.slice(gmailOAuthCookie.length + 1);
+    const input = this.gmailOAuth.read(cookie, req.query.state, req.member.id);
+    res.clearCookie(gmailOAuthCookie, {
+      httpOnly: true,
+      secure: env.WEB_ORIGIN.startsWith('https:'),
+      sameSite: 'lax',
+      path: gmailOAuthPath,
+    });
+    res.setHeader('Cache-Control', 'no-store');
+    const target = new URL('/outreach', env.WEB_ORIGIN);
+    let result = 'expired';
+    if (input) {
+      target.searchParams.set('product', input.product);
+      result = 'denied';
+      if (typeof req.query.code === 'string') {
+        try {
+          await this.require(input.product, true);
+          result = await this.gmailOAuth.connect(input, req.query.code);
+        } catch {
+          result = 'failed';
+        }
+      }
+    }
+    target.searchParams.set('gmailOAuth', result);
+    res.redirect(303, target.href);
+  }
+
   @Patch('mailboxes/gmail/:address')
   @Roles('admin')
   updateGmailMailbox(@Param('address') address: string, @Body() body: unknown) {
@@ -178,7 +243,7 @@ class OutreachController {
           before: z.uuid().optional(),
           q: z.string().trim().max(160).optional(),
           contact: z.enum(['available', 'missing']).optional(),
-          outreachStatus: z.enum(['unsent', 'contacted']).optional(),
+          outreachStatus: creatorOutreachStatus.optional(),
         }),
         query,
       ),
@@ -318,6 +383,22 @@ class OutreachController {
       await this.require(raw),
       before,
       view === 'decisions' ? req.member.id : undefined,
+    );
+  }
+
+  @Get(':product/inbox/:id')
+  async replyPreview(@Param('product') raw: string, @Param('id') id: string) {
+    return this.mail.replyPreview(await this.require(raw), parse(z.uuid(), id));
+  }
+
+  @Get(':product/sent-mail/:id')
+  async sentMailPreview(
+    @Param('product') raw: string,
+    @Param('id') id: string,
+  ) {
+    return this.mail.sentMailPreview(
+      await this.require(raw),
+      parse(z.uuid(), id),
     );
   }
 
@@ -627,6 +708,7 @@ class OutreachController {
     YouTubeService,
     DiscoveryService,
     MessageEventsService,
+    GmailOAuthService,
   ],
 })
 export class OutreachModule {}

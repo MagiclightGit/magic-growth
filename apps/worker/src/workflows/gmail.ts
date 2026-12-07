@@ -3,6 +3,7 @@ import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import type { GmailMailboxCredentials } from '@guangmo/database';
 import { replyAddress } from './resend.js';
+import { replyOriginal } from './reply-original.js';
 
 export class GmailTransportError extends Error {
   constructor(
@@ -62,7 +63,9 @@ function classifyGmailError(
   );
 }
 
-function normalizeMessageId(raw: string | undefined | null): string | null {
+export function normalizeMessageId(
+  raw: string | undefined | null,
+): string | null {
   if (!raw) return null;
   const trimmed = raw.trim();
   if (/^<[^<>\s]+@[^<>\s]+>$/.test(trimmed)) return trimmed;
@@ -75,7 +78,28 @@ export type GmailReceivedReply = {
   sender: string;
   references: Set<string>;
   body: string;
+  original?: ReturnType<typeof replyOriginal>;
   receivedAt: Date;
+  threadId?: string;
+};
+
+export type GmailSentReference = {
+  gmailId: string;
+  messageId: string;
+  recipient: string;
+  subject: string;
+  sentAt: Date;
+};
+
+export type GmailClient = Pick<
+  GmailSmtpImapClient,
+  'verify' | 'pollReplies'
+> & {
+  send(...args: Parameters<GmailSmtpImapClient['send']>): Promise<{
+    messageId: string;
+    gmailId?: string;
+  }>;
+  sentReferences?(reply: GmailReceivedReply): Promise<GmailSentReference[]>;
 };
 
 export class GmailSmtpImapClient {
@@ -242,6 +266,7 @@ export class GmailSmtpImapClient {
               sender,
               references,
               body,
+              original: replyOriginal(parsed.subject, parsed.text, parsed.html),
               receivedAt,
             });
           }

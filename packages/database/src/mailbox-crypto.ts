@@ -13,9 +13,21 @@ export type GmailMailboxCredentials = {
   imapPort: number;
 };
 
-function normalizeCredentials(
-  raw: Partial<GmailMailboxCredentials>,
-): GmailMailboxCredentials {
+type GmailOAuthCredentials = { refreshToken: string };
+type GmailDelegationCredentials = { delegated: true };
+type MailboxCredentials =
+  GmailMailboxCredentials | GmailOAuthCredentials | GmailDelegationCredentials;
+type RawMailboxCredentials = Partial<
+  GmailMailboxCredentials & GmailOAuthCredentials & GmailDelegationCredentials
+>;
+
+function normalizeCredentials(raw: RawMailboxCredentials): MailboxCredentials {
+  if (raw.delegated === true) return { delegated: true };
+  if (raw.refreshToken !== undefined) {
+    if (typeof raw.refreshToken !== 'string' || !raw.refreshToken.trim())
+      throw new Error('Google 授权凭据无效');
+    return { refreshToken: raw.refreshToken };
+  }
   const appPassword = String(raw.appPassword ?? '').trim();
   const smtpHost = String(raw.smtpHost ?? 'smtp.gmail.com').trim();
   const smtpPort = Number(raw.smtpPort ?? 465);
@@ -52,7 +64,10 @@ function deriveKey(secret: string): Buffer {
 }
 
 export function encryptMailboxCredentials(
-  credentials: Partial<GmailMailboxCredentials> & { appPassword: string },
+  credentials:
+    | (Partial<GmailMailboxCredentials> & { appPassword: string })
+    | GmailOAuthCredentials
+    | GmailDelegationCredentials,
   secret: string,
 ): string {
   const validated = normalizeCredentials(credentials);
@@ -70,7 +85,7 @@ export function encryptMailboxCredentials(
 export function decryptMailboxCredentials(
   payload: string,
   secret: string,
-): GmailMailboxCredentials {
+): MailboxCredentials {
   const parts = payload.split('.');
   if (parts.length !== 4 || parts[0] !== 'v1') {
     throw new Error('发件箱凭据格式无效');
@@ -87,7 +102,5 @@ export function decryptMailboxCredentials(
     decipher.update(Buffer.from(dataRaw!, 'base64url')),
     decipher.final(),
   ]).toString('utf8');
-  return normalizeCredentials(
-    JSON.parse(plaintext) as Partial<GmailMailboxCredentials>,
-  );
+  return normalizeCredentials(JSON.parse(plaintext) as RawMailboxCredentials);
 }
