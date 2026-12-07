@@ -16,8 +16,10 @@ import {
   normalizeCreatorLink,
   type creatorInput,
   type creatorCsv,
+  type Creator,
   type CreatorEnrichEmailsResult,
   type CreatorOutreachState,
+  type CreatorOutreachStatus,
   type CreatorPoolSummary,
   type CsvRow,
   type CreatorEngagement,
@@ -28,7 +30,13 @@ import type { z } from 'zod';
 import { DatabaseService } from '../../platform/database.module.js';
 import { exportCreatorCsv, readCreatorCsv } from './creator-csv.js';
 
-const { batches, creators } = outreach;
+const { batches, creators, messages } = outreach;
+const formalFirstMail = and(
+  eq(messages.product, creators.product),
+  eq(messages.creatorId, creators.id),
+  eq(messages.creatorOutreach, true),
+  isNull(messages.parentId),
+);
 const initialEngagement = (
   email: string,
   source: string,
@@ -83,6 +91,10 @@ export class CreatorsService {
         (select count(*)::int from ${creators}
           where product = ${product} and deleted_at is null and ${hasContactExpr} and ${contactedExpr}) as "contacted",
         (select count(*)::int from ${creators}
+          where product = ${product} and deleted_at is null and exists (
+            select 1 from ${messages} where ${formalFirstMail} and ${messages.status} = 'sent'
+          )) as "sent",
+        (select count(*)::int from ${creators}
           where product = ${product} and deleted_at is null and not (${hasContactExpr})) as "missingEmail",
         (select count(*)::int from ${creators}
           where product = ${product} and deleted_at is null and ${hasContactExpr} and created_at >= ${since}) as "todayWithEmail",
@@ -98,6 +110,7 @@ export class CreatorsService {
         withEmail: 0,
         readyToSend: 0,
         contacted: 0,
+        sent: 0,
         missingEmail: 0,
         todayWithEmail: 0,
         dailyEmailGoal: 0,
@@ -111,31 +124,36 @@ export class CreatorsService {
       before?: string;
       q?: string;
       contact?: 'available' | 'missing';
-      outreachStatus?: 'unsent' | 'contacted';
+      outreachStatus?: CreatorOutreachStatus;
     },
   ) {
     const { before, q, contact, outreachStatus } = filters;
     const db = this.database.db;
     const hasContact = sql`coalesce(nullif(${creators.engagement}->'contact'->>'email', ''), nullif(${creators.email}, '')) is not null`;
     const resolvedEmail = sql<string>`coalesce(nullif(${creators.engagement}->'contact'->>'email', ''), ${creators.email})`;
-    const outreachState = sql<CreatorOutreachState>`coalesce((
-      select m.status from ${outreach.messages} m
-      where m.product = ${creators.product}
-        and m.creator_id = ${creators.id}
-        and m.creator_outreach = true
-        and m.parent_id is null
-        and m.status in ('queued', 'sending', 'sent', 'uncertain')
-      order by m.created_at desc
-      limit 1
-    ), 'unsent')`;
-    const contactedExists = sql`exists (
-      select 1 from ${outreach.messages} m
-      where m.product = ${creators.product}
-        and m.creator_id = ${creators.id}
-        and m.creator_outreach = true
-        and m.parent_id is null
-        and m.status in ('queued', 'sending', 'sent', 'uncertain')
-    )`;
+    const firstMail = db
+      .select({
+        status: messages.status,
+        sentAt: messages.sentAt,
+        sentMail: (outreachStatus === 'sent'
+          ? sql<
+              Creator['sentMail']
+            >`jsonb_build_object('id', ${messages.id}, 'subject', ${messages.subject}, 'excerpt', left(${messages.body}, 180))`
+          : sql<Creator['sentMail']>`null`
+        ).as('sent_mail'),
+      })
+      .from(messages)
+      .where(formalFirstMail)
+      .orderBy(
+        desc(sql`${messages.status} = 'sent'`),
+        desc(sql`${messages.status} in ('queued', 'sending', 'uncertain')`),
+        desc(messages.createdAt),
+        desc(messages.id),
+      )
+      .limit(1)
+      .as('first_mail');
+    const outreachState = sql<CreatorOutreachState>`coalesce(${firstMail.status}, 'unsent')`;
+    const canStart = sql`${outreachState} in ('unsent', 'failed', 'stopped')`;
     return db
       .select({
         ...creatorFields,
@@ -143,8 +161,11 @@ export class CreatorsService {
         unsubscribed: sql<boolean>`exists (select 1 from ${outreach.unsubscribes} where ${outreach.unsubscribes.recipient} = ${resolvedEmail})`,
         hasContact: sql<boolean>`${hasContact}`,
         outreachState,
+        outreachSentAt: firstMail.sentAt,
+        sentMail: sql<Creator['sentMail']>`"first_mail"."sent_mail"`,
       })
       .from(creators)
+      .leftJoinLateral(firstMail, sql`true`)
       .where(
         and(
           eq(creators.product, product),
@@ -159,8 +180,10 @@ export class CreatorsService {
             : undefined,
           outreachStatus
             ? outreachStatus === 'unsent'
-              ? sql`not (${contactedExists})`
-              : contactedExists
+              ? canStart
+              : outreachStatus === 'contacted'
+                ? sql`not (${canStart})`
+                : sql`${outreachState} = ${outreachStatus}`
             : undefined,
           before
             ? sql`(${creators.createdAt}, ${creators.id}) < (

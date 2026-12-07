@@ -1354,7 +1354,7 @@ function MailRecord({
         <div className="space-y-2">
           <p className="text-xs text-muted-foreground">
             {action === 'cancel'
-              ? '取消后这封待发邮件不会发出，该创作者会自动回到「待首封」状态，可随时换模板或重新排期。'
+              ? '该邮件将标记为「已停发」。如果首封尚未发送，可以更换模板或重新排期。'
               : action === 'send-now'
                 ? '将计划发送时间改为现在，Worker 将在约 15 秒内立即发出。'
                 : action === 'unsubscribe'

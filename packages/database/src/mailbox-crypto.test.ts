@@ -7,6 +7,16 @@ import {
 describe('mailbox credential encryption', () => {
   const secret = 'test-secret-for-outreach-mailbox-encryption-32-chars';
 
+  it('persists separate encrypted OAuth credentials for each mailbox', () => {
+    const first = { refreshToken: 'test-refresh-token-first' };
+    const second = { refreshToken: 'test-refresh-token-second' };
+    const firstPayload = encryptMailboxCredentials(first, secret);
+    const secondPayload = encryptMailboxCredentials(second, secret);
+    expect(firstPayload).not.toContain(first.refreshToken);
+    expect(secondPayload).not.toContain(second.refreshToken);
+    expect(decryptMailboxCredentials(firstPayload, secret)).toEqual(first);
+    expect(decryptMailboxCredentials(secondPayload, secret)).toEqual(second);
+  });
   it('round-trips Gmail SMTP/IMAP credentials securely', () => {
     const encrypted = encryptMailboxCredentials(
       {

@@ -93,7 +93,9 @@ export class ResendOutreach {
     return this.request(
       `/emails/receiving/${encodeURIComponent(id)}?html_format=cid`,
       receivedMail.extend({
+        subject: z.string().nullish(),
         text: z.string().nullable(),
+        html: z.string().nullish(),
         headers: z.record(z.string(), z.string()),
       }),
     );

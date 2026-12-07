@@ -20,6 +20,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { api, dateTime } from '@/lib/api';
+import { MailPreview } from './outreach-mail-preview';
 
 export function OutreachInbox({
   base,
@@ -88,19 +89,28 @@ export function OutreachInbox({
         />
       )}
       {rows.length > 0 && (
-        <Table className="min-w-[46rem] table-fixed">
+        <Table className="table-fixed">
           <TableHeader>
             <TableRow>
-              <TableHead className="w-[24%]">创作者</TableHead>
+              <TableHead className="w-[26%] px-2 sm:px-3 md:w-[18%]">
+                创作者
+              </TableHead>
+              <TableHead className="hidden w-[19%] md:table-cell">
+                发件人邮箱
+              </TableHead>
               <TableHead>主题和回信摘要</TableHead>
-              <TableHead className="w-[24%]">原发件邮箱</TableHead>
-              <TableHead className="w-[22%]">处理</TableHead>
+              <TableHead className="hidden w-[18%] md:table-cell">
+                原发件邮箱
+              </TableHead>
+              <TableHead className="w-[25%] px-2 md:w-[22%] md:px-3">
+                处理
+              </TableHead>
             </TableRow>
           </TableHeader>
           <TableBody>
             {rows.map((row) => (
               <TableRow key={row.id}>
-                <TableCell className="whitespace-normal break-words">
+                <TableCell className="px-2 whitespace-normal [overflow-wrap:anywhere] sm:px-3">
                   <Button
                     size="sm"
                     variant="link"
@@ -109,18 +119,23 @@ export function OutreachInbox({
                   >
                     {row.creatorName || '打开创作者'}
                   </Button>
+                  <p className="mt-1 text-xs text-muted-foreground md:hidden">
+                    {row.sender}
+                  </p>
                 </TableCell>
-                <TableCell className="whitespace-normal break-words">
-                  <p className="font-medium">{row.subject}</p>
-                  <p className="text-xs text-muted-foreground">{row.excerpt}</p>
+                <TableCell className="hidden text-xs whitespace-normal [overflow-wrap:anywhere] md:table-cell">
+                  {row.sender}
                 </TableCell>
-                <TableCell className="whitespace-normal break-all text-xs">
+                <TableCell className="whitespace-normal [overflow-wrap:anywhere]">
+                  <MailPreview endpoint={`${base}/inbox/${row.id}`} row={row} />
+                </TableCell>
+                <TableCell className="hidden text-xs whitespace-normal break-all md:table-cell">
                   <p>{row.mailbox}</p>
                   <p className="text-muted-foreground tabular-nums">
                     {dateTime(row.receivedAt)}
                   </p>
                 </TableCell>
-                <TableCell className="space-y-1 whitespace-normal break-words">
+                <TableCell className="space-y-1 px-2 whitespace-normal [overflow-wrap:anywhere] md:px-3">
                   <Badge
                     variant={
                       row.category === '有意向'
