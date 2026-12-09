@@ -8,7 +8,11 @@ import {
   type GmailReceivedReply,
   type GmailSentReference,
 } from './gmail.js';
-import { replyAddress } from './resend.js';
+import {
+  replyAddress,
+  resolveThreading,
+  type MailThreading,
+} from './resend.js';
 import { delegatedGmailGrant } from './gmail-delegation.js';
 import { replyOriginal } from './reply-original.js';
 
@@ -119,8 +123,9 @@ export class GmailApiClient implements GmailClient {
 
   async send(
     mail: Parameters<GmailClient['send']>[0],
-    parentMessageId?: string,
+    threading?: MailThreading,
   ) {
+    const resolved = resolveThreading(threading);
     const messageId =
       '<outreach-' + mail.id + '@' + this.address.split('@')[1] + '>';
     const info = await mime.sendMail({
@@ -131,8 +136,8 @@ export class GmailApiClient implements GmailClient {
       text: mail.body,
       html: mail.htmlBody ?? undefined,
       messageId,
-      inReplyTo: parentMessageId,
-      references: parentMessageId,
+      inReplyTo: resolved?.inReplyTo,
+      references: resolved?.references,
       disableFileAccess: true,
       disableUrlAccess: true,
     });
@@ -250,6 +255,7 @@ export class GmailApiClient implements GmailClient {
           externalId: messageId
             ? 'imap:' + messageId
             : 'gmail:' + this.address + ':' + item.id,
+          messageId,
           sender,
           references,
           threadId: item.threadId,

@@ -292,6 +292,29 @@ export const outreachFollowupInput = z.object({
   sendAt: z.iso.datetime(),
 });
 
+export function formatReplySubject(raw: string): string {
+  const base = raw
+    .trim()
+    .replace(/^(?:re:\s*)+/i, '')
+    .trim();
+  const prefixed = base ? `Re: ${base}` : 'Re: Partnership';
+  return prefixed.slice(0, 120);
+}
+
+export const outreachReplySendInput = z.object({
+  key: z.uuid(),
+  subject: outreachSendInput.shape.subject.optional(),
+  body: mailBody,
+});
+export type OutreachReplySendInput = z.infer<typeof outreachReplySendInput>;
+export type OutreachReplySendResult = {
+  id: string;
+  status: OutreachStatus;
+  subject: string;
+  mailbox: string;
+  recipient: string;
+};
+
 export const cooperationStages = [
   '有意向',
   '人工跟进',
@@ -353,8 +376,10 @@ export type ReplyCategory = z.infer<typeof replyCategory>;
 
 export type OutreachInboxItem = {
   id: string;
+  rootId: string;
   creatorId: string;
   creatorName: string;
+  provider: OutreachProvider;
   mailbox: string;
   sender: string;
   subject: string;
@@ -363,6 +388,15 @@ export type OutreachInboxItem = {
   category: ReplyCategory | null;
   ownerId: string | null;
   ownerName: string | null;
+  unsubscribed: boolean;
+  replyCount: number;
+  latestOperatorReply: {
+    id: string;
+    status: OutreachStatus;
+    sendAt: string;
+    sentAt: string | null;
+    error: string | null;
+  } | null;
 };
 export type OutreachReplyOriginal = {
   subject: string | null;
@@ -377,6 +411,68 @@ export type OutreachMailPreview = {
   occurredAt: string | null;
   original: OutreachReplyOriginal | null;
   savedExcerpt: string;
+};
+
+export type OutreachThreadInboundItem = {
+  kind: 'inbound';
+  id: string;
+  sender: string;
+  recipient: string;
+  subject: string;
+  body: string;
+  original: OutreachReplyOriginal | null;
+  at: string;
+  category: ReplyCategory | null;
+  ownerId: string | null;
+  ownerName: string | null;
+};
+
+export type OutreachThreadOutboundItem = {
+  kind: 'outbound_followup' | 'outbound_reply';
+  id: string;
+  replyToReplyId: string | null;
+  mailbox: string;
+  recipient: string;
+  subject: string;
+  body: string;
+  status: OutreachStatus;
+  error: string | null;
+  at: string;
+  sendAt: string;
+  sentAt: string | null;
+  actorName: string | null;
+};
+
+export type OutreachThreadItem =
+  OutreachThreadInboundItem | OutreachThreadOutboundItem;
+
+export type OutreachInboxDetail = OutreachMailPreview & {
+  id: string;
+  rootId: string;
+  creatorId: string;
+  creatorName: string;
+  provider: OutreachProvider;
+  mailbox: string;
+  category: ReplyCategory | null;
+  ownerId: string | null;
+  ownerName: string | null;
+  unsubscribed: boolean;
+  mailboxAvailable: boolean;
+  mailboxPaused: boolean;
+  mailboxError: string | null;
+  rootSubject: string;
+  defaultReplySubject: string;
+  thread: {
+    root: {
+      id: string;
+      mailbox: string;
+      recipient: string;
+      subject: string;
+      body: string;
+      sentAt: string | null;
+    };
+    items: OutreachThreadItem[];
+  };
 };
 export type OutreachToday = {
   newCreators: number;
@@ -452,6 +548,7 @@ export type OutreachMessage = {
   id: string;
   creatorId: string;
   parentId: string | null;
+  replyToReplyId?: string | null;
   followupStep: 1 | 2;
   automaticFollowups: boolean;
   followupsStoppedAt: string | null;
@@ -475,6 +572,9 @@ export type OutreachReply = {
   id: string;
   sender: string;
   body: string;
+  subject?: string | null;
+  category?: ReplyCategory | null;
+  ownerName?: string | null;
   receivedAt: string;
 };
 export type OutreachMailboxItem = {

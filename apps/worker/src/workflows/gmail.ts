@@ -2,7 +2,11 @@ import nodemailer from 'nodemailer';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
 import type { GmailMailboxCredentials } from '@guangmo/database';
-import { replyAddress } from './resend.js';
+import {
+  replyAddress,
+  resolveThreading,
+  type MailThreading,
+} from './resend.js';
 import { replyOriginal } from './reply-original.js';
 
 export class GmailTransportError extends Error {
@@ -75,6 +79,7 @@ export function normalizeMessageId(
 
 export type GmailReceivedReply = {
   externalId: string;
+  messageId?: string | null;
   sender: string;
   references: Set<string>;
   body: string;
@@ -179,13 +184,14 @@ export class GmailSmtpImapClient {
       body: string;
       htmlBody?: string | null;
     },
-    parentMessageId?: string,
+    threading?: MailThreading,
   ): Promise<{ messageId: string }> {
     const transport = this.createSmtpTransport();
     const safeName = this.config.displayName.replace(/["\r\n]/g, '').trim();
     const from = safeName
       ? `"${safeName}" <${this.config.address}>`
       : this.config.address;
+    const resolved = resolveThreading(threading);
     try {
       const info = await transport.sendMail({
         from,
@@ -194,10 +200,10 @@ export class GmailSmtpImapClient {
         subject: mail.subject,
         text: mail.body,
         ...(mail.htmlBody ? { html: mail.htmlBody } : {}),
-        ...(parentMessageId
+        ...(resolved
           ? {
-              inReplyTo: parentMessageId,
-              references: parentMessageId,
+              inReplyTo: resolved.inReplyTo,
+              references: resolved.references,
             }
           : {}),
       });
@@ -263,6 +269,7 @@ export class GmailSmtpImapClient {
               .slice(0, 4000);
             results.push({
               externalId,
+              messageId: parsedMsgId,
               sender,
               references,
               body,

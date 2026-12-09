@@ -26,8 +26,11 @@ import {
 import {
   ResendOutreach,
   ResendError,
+  buildThreadHeaders,
   isUnsubscribe,
+  normalizeRfcMessageId,
   replyAddress,
+  replyMessageId,
   replyReferences,
 } from './resend.js';
 import {
@@ -188,7 +191,11 @@ async function reconcileResendOutreach(db: Database) {
             ),
           ),
         )
-        .orderBy(asc(messages.sendAt), asc(messages.id))
+        .orderBy(
+          sql`${messages.replyToReplyId} is null`,
+          asc(messages.sendAt),
+          asc(messages.id),
+        )
         .limit(1);
       if (job) await dispatch(db, resend, job);
     } catch (error) {
@@ -252,7 +259,12 @@ async function recordSent(
       ),
     )
     .returning({ id: messages.id });
-  if (!sent || !job.creatorOutreach || (job.parentId && job.followupStep === 2))
+  if (
+    !sent ||
+    !job.creatorOutreach ||
+    job.replyToReplyId ||
+    (job.parentId && job.followupStep === 2)
+  )
     return;
   const [root] = await db
     .select()
@@ -292,6 +304,7 @@ async function recordSent(
     })
     .onConflictDoNothing({
       target: [messages.parentId, messages.followupStep],
+      where: sql`${messages.parentId} is not null and ${messages.replyToReplyId} is null`,
     });
 }
 
@@ -335,23 +348,30 @@ async function pollReplies(
         .select({
           id: replies.id,
           hasOriginal: sql<boolean>`${replies.original} is not null`,
+          hasMessageId: sql<boolean>`${replies.messageId} is not null`,
         })
         .from(replies)
         .where(eq(replies.externalId, 'resend:' + received.id))
         .limit(1);
       if (existing) {
-        if (!existing.hasOriginal) {
+        if (!existing.hasOriginal || !existing.hasMessageId) {
           const full = await resend.readReceived(received.id);
+          const msgId = replyMessageId(full.headers, full.message_id);
           await db
             .update(replies)
             .set({
-              original: replyOriginal(
-                full.subject ?? undefined,
-                full.text,
-                full.html,
-              ),
+              ...(!existing.hasOriginal
+                ? {
+                    original: replyOriginal(
+                      full.subject ?? undefined,
+                      full.text,
+                      full.html,
+                    ),
+                  }
+                : {}),
+              ...(!existing.hasMessageId && msgId ? { messageId: msgId } : {}),
             })
-            .where(and(eq(replies.id, existing.id), isNull(replies.original)));
+            .where(eq(replies.id, existing.id));
         }
         continue;
       }
@@ -380,6 +400,7 @@ async function pollReplies(
       }
       if (!roots.size) continue;
       const body = (full.text ?? '').replaceAll('\0', '').slice(0, 4000);
+      const inboundMessageId = replyMessageId(full.headers, full.message_id);
       await db.transaction(async (tx) => {
         for (const [rootId, mailbox] of roots) {
           await tx
@@ -387,6 +408,7 @@ async function pollReplies(
             .values({
               rootId,
               externalId: 'resend:' + received.id,
+              messageId: inboundMessageId,
               sender,
               body,
               original: replyOriginal(
@@ -407,6 +429,7 @@ async function pollReplies(
             .where(
               and(
                 eq(messages.parentId, rootId),
+                isNull(messages.replyToReplyId),
                 inArray(messages.status, ['queued', 'failed']),
               ),
             );
@@ -449,9 +472,12 @@ export async function hasWriteAccess(
 }
 
 async function dispatch(db: Database, resend: ResendOutreach, job: Mail) {
-  const isRecipientAllowed = job.creatorOutreach
-    ? config.creatorDailyLimit > 0
-    : config.recipients.includes(job.recipient);
+  const isOperatorReply = Boolean(job.replyToReplyId);
+  const isRecipientAllowed = isOperatorReply
+    ? config.creatorDailyLimit > 0 || config.recipients.includes(job.recipient)
+    : job.creatorOutreach
+      ? config.creatorDailyLimit > 0
+      : config.recipients.includes(job.recipient);
   const [parent] = job.parentId
     ? await db
         .select()
@@ -468,7 +494,7 @@ async function dispatch(db: Database, resend: ResendOutreach, job: Mail) {
   let parentMessageId: string | null = null;
   if (parent) {
     parentMessageId = await loadMessageId(db, resend, parent);
-    if (!parentMessageId) {
+    if (!parentMessageId && !isOperatorReply) {
       await db
         .update(messages)
         .set({
@@ -479,6 +505,68 @@ async function dispatch(db: Database, resend: ResendOutreach, job: Mail) {
       return;
     }
   }
+  let targetReplyMessageId: string | null = null;
+  let priorThreadMessageIds: string[] = [];
+  if (isOperatorReply && job.replyToReplyId) {
+    const [targetReply] = await db
+      .select({
+        id: replies.id,
+        externalId: replies.externalId,
+        messageId: replies.messageId,
+      })
+      .from(replies)
+      .where(eq(replies.id, job.replyToReplyId))
+      .limit(1);
+    if (targetReply) {
+      targetReplyMessageId = normalizeRfcMessageId(targetReply.messageId);
+      if (
+        !targetReplyMessageId &&
+        targetReply.externalId.startsWith('resend:')
+      ) {
+        try {
+          const full = await resend.readReceived(
+            targetReply.externalId.slice('resend:'.length),
+          );
+          targetReplyMessageId = replyMessageId(full.headers, full.message_id);
+          if (targetReplyMessageId) {
+            await db
+              .update(replies)
+              .set({ messageId: targetReplyMessageId })
+              .where(eq(replies.id, targetReply.id));
+          }
+        } catch {
+          // Fallback to parentMessageId if historical received email cannot be fetched
+        }
+      }
+    }
+    if (job.parentId) {
+      const priorSent = await db
+        .select()
+        .from(messages)
+        .where(
+          and(eq(messages.parentId, job.parentId), eq(messages.status, 'sent')),
+        )
+        .orderBy(asc(messages.sentAt), asc(messages.id));
+      const ids: string[] = [];
+      for (const item of priorSent) {
+        const id =
+          item.messageId ??
+          (item.resendId
+            ? await loadMessageId(db, resend, item).catch(() => null)
+            : null);
+        if (id) ids.push(id);
+      }
+      priorThreadMessageIds = ids;
+    }
+  }
+  const threading = isOperatorReply
+    ? buildThreadHeaders(
+        [parentMessageId, ...priorThreadMessageIds, targetReplyMessageId],
+        targetReplyMessageId ?? parentMessageId,
+      )
+    : parentMessageId
+      ? buildThreadHeaders([parentMessageId], parentMessageId)
+      : undefined;
 
   const claimed = await db
     .update(messages)
@@ -532,7 +620,7 @@ async function dispatch(db: Database, resend: ResendOutreach, job: Mail) {
       await update('stopped', '创作者已从资源库删除');
       return;
     }
-    if (job.parentId) {
+    if (job.parentId && !isOperatorReply) {
       const [root] = await tx
         .select({ stoppedAt: messages.followupsStoppedAt })
         .from(messages)
@@ -558,7 +646,8 @@ async function dispatch(db: Database, resend: ResendOutreach, job: Mail) {
     if (
       !isRecipientAllowed ||
       !(await hasWriteAccess(tx, job.actorId, job.product)) ||
-      (parent &&
+      (!isOperatorReply &&
+        parent &&
         parent.actorId !== job.actorId &&
         !(await hasWriteAccess(tx, parent.actorId, parent.product)))
     ) {
@@ -575,17 +664,19 @@ async function dispatch(db: Database, resend: ResendOutreach, job: Mail) {
       return;
     }
     if (job.creatorOutreach) {
-      if (creator.engagement?.contact?.email !== job.recipient) {
-        await update('stopped', '商务邮箱已变更，请核对创作者档案');
-        return;
-      }
-      if (
-        creator.verification?.email === job.recipient &&
-        (creator.verification.status === 'invalid' ||
-          creator.verification.status === 'disposable')
-      ) {
-        await update('stopped', '商务邮箱无效或是临时邮箱');
-        return;
+      if (!isOperatorReply) {
+        if (creator.engagement?.contact?.email !== job.recipient) {
+          await update('stopped', '商务邮箱已变更，请核对创作者档案');
+          return;
+        }
+        if (
+          creator.verification?.email === job.recipient &&
+          (creator.verification.status === 'invalid' ||
+            creator.verification.status === 'disposable')
+        ) {
+          await update('stopped', '商务邮箱无效或是临时邮箱');
+          return;
+        }
       }
       const [usage] = await tx
         .select({ count: sql<number>`count(*)::int` })
@@ -600,6 +691,13 @@ async function dispatch(db: Database, resend: ResendOutreach, job: Mail) {
           ),
         );
       if ((usage?.count ?? 0) >= config.creatorDailyLimit) {
+        if (isOperatorReply) {
+          await update(
+            'failed',
+            'Resend 已达到当日发信上限，请调整额度或明日点击重试',
+          );
+          return;
+        }
         if (await rerouteOutreachJob(tx, job)) return;
         await tx
           .update(messages)
@@ -619,25 +717,28 @@ async function dispatch(db: Database, resend: ResendOutreach, job: Mail) {
       }
     }
     if (job.parentId) {
-      const [reply] = await tx
-        .select({ id: replies.id })
-        .from(replies)
-        .where(eq(replies.rootId, job.parentId))
-        .limit(1);
-      if (reply) {
-        await update('stopped', '原线程已收到回复');
-        return;
-      }
-      if (
-        !parent ||
-        !parentMessageId ||
-        !/^<[^<>\s]+@[^<>\s]+>$/.test(parentMessageId)
-      ) {
-        await update('failed', '无法确认 Resend 原信的邮件标识');
-        return;
+      if (isOperatorReply) {
+        if (!parent || !threading) {
+          await update('failed', '无法确认原线程的邮件标识');
+          return;
+        }
+      } else {
+        const [reply] = await tx
+          .select({ id: replies.id })
+          .from(replies)
+          .where(eq(replies.rootId, job.parentId))
+          .limit(1);
+        if (reply) {
+          await update('stopped', '原线程已收到回复');
+          return;
+        }
+        if (!parent || !threading) {
+          await update('failed', '无法确认 Resend 原信的邮件标识');
+          return;
+        }
       }
     }
-    const plan = parent?.followupPlan;
+    const plan = isOperatorReply ? null : parent?.followupPlan;
     if (plan) {
       if (hasCustomWindow(plan)) {
         const next = nextSendWindow(plan, sql`statement_timestamp()`);
@@ -684,7 +785,7 @@ async function dispatch(db: Database, resend: ResendOutreach, job: Mail) {
     }
     let result: { id: string };
     try {
-      result = await resend.send(job, parentMessageId ?? undefined);
+      result = await resend.send(job, threading);
     } catch (error) {
       if (
         error instanceof ResendError &&
@@ -842,7 +943,11 @@ async function reconcileSingleGmailMailbox(
             ),
           ),
         )
-        .orderBy(asc(messages.sendAt), asc(messages.id))
+        .orderBy(
+          sql`${messages.replyToReplyId} is null`,
+          asc(messages.sendAt),
+          asc(messages.id),
+        )
         .limit(1);
 
       if (job) {
@@ -876,16 +981,27 @@ async function pollGmailReplies(
       .select({
         id: replies.id,
         hasOriginal: sql<boolean>`${replies.original} is not null`,
+        hasMessageId: sql<boolean>`${replies.messageId} is not null`,
       })
       .from(replies)
       .where(eq(replies.externalId, received.externalId))
       .limit(1);
     if (existing) {
-      if (!existing.hasOriginal && received.original) {
+      if (
+        (!existing.hasOriginal && received.original) ||
+        (!existing.hasMessageId && received.messageId)
+      ) {
         await db
           .update(replies)
-          .set({ original: received.original })
-          .where(and(eq(replies.id, existing.id), isNull(replies.original)));
+          .set({
+            ...(!existing.hasOriginal && received.original
+              ? { original: received.original }
+              : {}),
+            ...(!existing.hasMessageId && received.messageId
+              ? { messageId: received.messageId }
+              : {}),
+          })
+          .where(eq(replies.id, existing.id));
       }
       continue;
     }
@@ -951,6 +1067,7 @@ async function pollGmailReplies(
           .values({
             rootId,
             externalId: received.externalId,
+            messageId: received.messageId ?? null,
             sender: received.sender,
             body: received.body,
             original: received.original,
@@ -967,6 +1084,7 @@ async function pollGmailReplies(
           .where(
             and(
               eq(messages.parentId, rootId),
+              isNull(messages.replyToReplyId),
               inArray(messages.status, ['queued', 'failed']),
             ),
           );
@@ -987,9 +1105,12 @@ async function dispatchGmail(
   mailboxRow: MailboxRow,
   job: Mail,
 ) {
-  const isRecipientAllowed = job.creatorOutreach
-    ? mailboxRow.dailyLimit > 0
-    : config.recipients.includes(job.recipient);
+  const isOperatorReply = Boolean(job.replyToReplyId);
+  const isRecipientAllowed = isOperatorReply
+    ? mailboxRow.dailyLimit > 0 || config.recipients.includes(job.recipient)
+    : job.creatorOutreach
+      ? mailboxRow.dailyLimit > 0
+      : config.recipients.includes(job.recipient);
   const [parent] = job.parentId
     ? await db
         .select()
@@ -1004,6 +1125,52 @@ async function dispatchGmail(
         )
     : [];
   const parentMessageId = parent?.messageId ?? null;
+  let targetReplyMessageId: string | null = null;
+  let priorThreadMessageIds: string[] = [];
+  if (isOperatorReply && job.replyToReplyId) {
+    const [targetReply] = await db
+      .select({
+        id: replies.id,
+        externalId: replies.externalId,
+        messageId: replies.messageId,
+      })
+      .from(replies)
+      .where(eq(replies.id, job.replyToReplyId))
+      .limit(1);
+    if (targetReply) {
+      targetReplyMessageId =
+        normalizeRfcMessageId(targetReply.messageId) ??
+        (targetReply.externalId.startsWith('imap:')
+          ? normalizeRfcMessageId(targetReply.externalId.slice('imap:'.length))
+          : null);
+      if (targetReplyMessageId && !targetReply.messageId) {
+        await db
+          .update(replies)
+          .set({ messageId: targetReplyMessageId })
+          .where(eq(replies.id, targetReply.id));
+      }
+    }
+    if (job.parentId) {
+      const priorSent = await db
+        .select({ messageId: messages.messageId })
+        .from(messages)
+        .where(
+          and(eq(messages.parentId, job.parentId), eq(messages.status, 'sent')),
+        )
+        .orderBy(asc(messages.sentAt), asc(messages.id));
+      priorThreadMessageIds = priorSent
+        .map((item) => item.messageId)
+        .filter((id): id is string => Boolean(id));
+    }
+  }
+  const threading = isOperatorReply
+    ? buildThreadHeaders(
+        [parentMessageId, ...priorThreadMessageIds, targetReplyMessageId],
+        targetReplyMessageId ?? parentMessageId,
+      )
+    : parentMessageId
+      ? buildThreadHeaders([parentMessageId], parentMessageId)
+      : undefined;
 
   const claimed = await db
     .update(messages)
@@ -1059,7 +1226,7 @@ async function dispatchGmail(
       await update('stopped', '创作者已从资源库删除');
       return;
     }
-    if (job.parentId) {
+    if (job.parentId && !isOperatorReply) {
       const [root] = await tx
         .select({ stoppedAt: messages.followupsStoppedAt })
         .from(messages)
@@ -1090,7 +1257,8 @@ async function dispatchGmail(
     if (
       !isRecipientAllowed ||
       !(await hasWriteAccess(tx, job.actorId, job.product)) ||
-      (parent &&
+      (!isOperatorReply &&
+        parent &&
         parent.actorId !== job.actorId &&
         !(await hasWriteAccess(tx, parent.actorId, parent.product)))
     ) {
@@ -1107,17 +1275,19 @@ async function dispatchGmail(
       return;
     }
     if (job.creatorOutreach) {
-      if (creator.engagement?.contact?.email !== job.recipient) {
-        await update('stopped', '商务邮箱已变更，请核对创作者档案');
-        return;
-      }
-      if (
-        creator.verification?.email === job.recipient &&
-        (creator.verification.status === 'invalid' ||
-          creator.verification.status === 'disposable')
-      ) {
-        await update('stopped', '商务邮箱无效或是临时邮箱');
-        return;
+      if (!isOperatorReply) {
+        if (creator.engagement?.contact?.email !== job.recipient) {
+          await update('stopped', '商务邮箱已变更，请核对创作者档案');
+          return;
+        }
+        if (
+          creator.verification?.email === job.recipient &&
+          (creator.verification.status === 'invalid' ||
+            creator.verification.status === 'disposable')
+        ) {
+          await update('stopped', '商务邮箱无效或是临时邮箱');
+          return;
+        }
       }
       const [usage] = await tx
         .select({ count: sql<number>`count(*)::int` })
@@ -1133,6 +1303,13 @@ async function dispatchGmail(
           ),
         );
       if ((usage?.count ?? 0) >= mailbox.dailyLimit) {
+        if (isOperatorReply) {
+          await update(
+            'failed',
+            '该邮箱已达到当日发信上限，请调整上限或明日点击重试',
+          );
+          return;
+        }
         if (await rerouteOutreachJob(tx, job)) return;
         await tx
           .update(messages)
@@ -1152,25 +1329,28 @@ async function dispatchGmail(
       }
     }
     if (job.parentId) {
-      const [reply] = await tx
-        .select({ id: replies.id })
-        .from(replies)
-        .where(eq(replies.rootId, job.parentId))
-        .limit(1);
-      if (reply) {
-        await update('stopped', '原线程已收到回复');
-        return;
-      }
-      if (
-        !parent ||
-        !parentMessageId ||
-        !/^<[^<>\s]+@[^<>\s]+>$/.test(parentMessageId)
-      ) {
-        await update('failed', '无法确认原信的邮件标识');
-        return;
+      if (isOperatorReply) {
+        if (!parent || !threading) {
+          await update('failed', '无法确认原线程的邮件标识');
+          return;
+        }
+      } else {
+        const [reply] = await tx
+          .select({ id: replies.id })
+          .from(replies)
+          .where(eq(replies.rootId, job.parentId))
+          .limit(1);
+        if (reply) {
+          await update('stopped', '原线程已收到回复');
+          return;
+        }
+        if (!parent || !threading) {
+          await update('failed', '无法确认原信的邮件标识');
+          return;
+        }
       }
     }
-    const plan = parent?.followupPlan;
+    const plan = isOperatorReply ? null : parent?.followupPlan;
     if (plan) {
       if (hasCustomWindow(plan)) {
         const next = nextSendWindow(plan, sql`statement_timestamp()`);
@@ -1218,7 +1398,7 @@ async function dispatchGmail(
 
     let result: Awaited<ReturnType<GmailClient['send']>>;
     try {
-      result = await client.send(job, parentMessageId ?? undefined);
+      result = await client.send(job, threading);
     } catch (error) {
       if (error instanceof GmailTransportError) {
         await update(error.retryable ? 'queued' : 'failed', error.message);

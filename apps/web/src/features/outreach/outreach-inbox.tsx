@@ -1,40 +1,109 @@
+import { useMemo, useState } from 'react';
 import {
   useInfiniteQuery,
   useMutation,
+  useQuery,
   useQueryClient,
 } from '@tanstack/react-query';
 import {
+  ArrowLeft,
+  CheckCircle2,
+  ChevronDown,
+  ChevronRight,
+  Clock,
+  ExternalLink,
+  Mail,
+  RefreshCw,
+  Search,
+  UserCheck,
+  X,
+} from 'lucide-react';
+import {
+  formatReplySubject,
   replyCategory,
+  type OutreachInboxDetail,
   type OutreachInboxItem,
+  type OutreachStatus,
   type ReplyCategory,
 } from '@guangmo/contracts';
 import { EmptyState, ErrorState, Loading } from '@/components/page-state';
 import { Button } from '@/components/ui/button';
 import { Badge } from '@/components/ui/badge';
-import {
-  Table,
-  TableBody,
-  TableCell,
-  TableHead,
-  TableHeader,
-  TableRow,
-} from '@/components/ui/table';
-import { api, dateTime } from '@/lib/api';
-import { MailPreview } from './outreach-mail-preview';
+import { Input } from '@/components/ui/input';
+import { api, dateTime, post } from '@/lib/api';
+import { RenderedEmail } from './outreach-mail-preview';
+import { ReplyComposer, type ReplyDraft } from './outreach-reply-composer';
+
+type InboxFilter = 'all' | 'unreplied' | 'interested' | 'replied' | 'mine';
+
+const categoryVariant = (
+  category: ReplyCategory | null,
+): 'success' | 'info' | 'danger' | 'warning' | 'neutral' => {
+  if (!category) return 'neutral';
+  if (category === '有意向') return 'success';
+  if (category === '询价' || category === '需要信息') return 'info';
+  if (category === '拒绝' || category === '退订') return 'danger';
+  return 'neutral';
+};
+
+const replyDeliveryMeta: Record<
+  OutreachStatus,
+  readonly [string, 'warning' | 'info' | 'success' | 'neutral' | 'danger']
+> = {
+  queued: ['待发送', 'warning'],
+  sending: ['正在发送', 'info'],
+  sent: ['已发送', 'success'],
+  stopped: ['已停发', 'neutral'],
+  failed: ['发送失败', 'danger'],
+  uncertain: ['待核对', 'warning'],
+};
+
+function rowReplyStatus(row: OutreachInboxItem): {
+  label: string;
+  variant: 'warning' | 'info' | 'success' | 'danger' | 'neutral';
+  isUnreplied: boolean;
+} {
+  const latest = row.latestOperatorReply;
+  if (!latest) {
+    return { label: '待回复', variant: 'warning', isUnreplied: true };
+  }
+  if (latest.status === 'queued' || latest.status === 'sending') {
+    return { label: '回复发送中', variant: 'info', isUnreplied: false };
+  }
+  if (latest.status === 'sent') {
+    return { label: '已回复', variant: 'success', isUnreplied: false };
+  }
+  if (latest.status === 'failed') {
+    return { label: '回复失败', variant: 'danger', isUnreplied: true };
+  }
+  if (latest.status === 'uncertain') {
+    return { label: '待核对', variant: 'warning', isUnreplied: false };
+  }
+  return { label: '待回复', variant: 'warning', isUnreplied: true };
+}
 
 export function OutreachInbox({
   base,
   onCreator,
   actorId,
+  admin = false,
   decisions = false,
 }: {
   base: string;
   onCreator: (id: string) => void;
   actorId?: string;
+  admin?: boolean;
   decisions?: boolean;
 }) {
   const client = useQueryClient();
   const queryKey = ['outreach-inbox', base, decisions];
+  const [filter, setFilter] = useState<InboxFilter>('all');
+  const [search, setSearch] = useState('');
+  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [drafts, setDrafts] = useState<Record<string, ReplyDraft>>({});
+  const [notice, setNotice] = useState('');
+
   const inbox = useInfiniteQuery({
     queryKey,
     queryFn: ({ pageParam }) => {
@@ -48,181 +117,683 @@ export function OutreachInbox({
       page.length === 50 ? page.at(-1)?.id : undefined,
     refetchInterval: 10000,
   });
+
+  const rows = useMemo(() => inbox.data?.pages.flat() ?? [], [inbox.data]);
+
+  const counts = useMemo(() => {
+    let unreplied = 0;
+    let interested = 0;
+    let replied = 0;
+    let mine = 0;
+    for (const row of rows) {
+      const status = rowReplyStatus(row);
+      if (status.isUnreplied) unreplied++;
+      else replied++;
+      if (row.category === '有意向') interested++;
+      if (actorId && row.ownerId === actorId) mine++;
+    }
+    return { all: rows.length, unreplied, interested, replied, mine };
+  }, [actorId, rows]);
+
+  const filteredRows = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    return rows.filter((row) => {
+      if (filter === 'unreplied' && !rowReplyStatus(row).isUnreplied)
+        return false;
+      if (filter === 'replied' && rowReplyStatus(row).isUnreplied) return false;
+      if (filter === 'interested' && row.category !== '有意向') return false;
+      if (filter === 'mine' && (!actorId || row.ownerId !== actorId))
+        return false;
+      if (!q) return true;
+      return (
+        row.creatorName.toLowerCase().includes(q) ||
+        row.sender.toLowerCase().includes(q) ||
+        row.subject.toLowerCase().includes(q) ||
+        row.excerpt.toLowerCase().includes(q) ||
+        row.mailbox.toLowerCase().includes(q)
+      );
+    });
+  }, [actorId, filter, rows, search]);
+
+  const activeRow =
+    filteredRows.find((row) => row.id === selectedId) ??
+    rows.find((row) => row.id === selectedId) ??
+    filteredRows[0] ??
+    null;
+
+  const activeId = activeRow?.id ?? null;
+
+  const detailQuery = useQuery({
+    queryKey: ['outreach-inbox-detail', base, activeId],
+    queryFn: () =>
+      api<OutreachInboxDetail>(
+        `${base}/inbox/${encodeURIComponent(activeId!)}`,
+      ),
+    enabled: Boolean(activeId),
+    refetchInterval: (query) => {
+      const hasInFlight = query.state.data?.thread.items.some(
+        (item) =>
+          item.kind !== 'inbound' &&
+          (item.status === 'queued' || item.status === 'sending'),
+      );
+      return hasInFlight ? 3000 : 10000;
+    },
+  });
+
+  const invalidateAll = () =>
+    Promise.all([
+      client.invalidateQueries({ queryKey: ['outreach-inbox', base] }),
+      client.invalidateQueries({ queryKey: ['outreach-inbox-detail', base] }),
+      client.invalidateQueries({ queryKey: ['outreach-today', base] }),
+      client.invalidateQueries({ queryKey: ['outreach-detail', base] }),
+    ]);
+
   const review = useMutation({
     mutationFn: ({ id, category }: { id: string; category?: ReplyCategory }) =>
-      api(`${base}/inbox/${id}`, {
+      api(`${base}/inbox/${encodeURIComponent(id)}`, {
         method: 'PATCH',
-        body: JSON.stringify({ category }),
+        body: JSON.stringify(category ? { category } : {}),
       }),
-    onSuccess: () =>
-      Promise.all([
-        client.invalidateQueries({ queryKey: ['outreach-inbox', base] }),
-        client.invalidateQueries({ queryKey: ['outreach-today', base] }),
-      ]),
+    onSuccess: (_, { category }) => {
+      setNotice(
+        category ? `已将回信分类为「${category}」。` : '已接手该回信。',
+      );
+      void invalidateAll();
+    },
   });
-  const rows = inbox.data?.pages.flat() ?? [];
+
+  const messageAction = useMutation({
+    mutationFn: ({
+      messageId,
+      kind,
+    }: {
+      messageId: string;
+      kind: 'cancel' | 'retry';
+    }) => post(`${base}/messages/${encodeURIComponent(messageId)}/${kind}`, {}),
+    onSuccess: (_, { kind }) => {
+      setNotice(
+        kind === 'cancel'
+          ? '已取消该条待发回复。'
+          : '已重新加入队列，Worker 将尽快重试发送。',
+      );
+      void invalidateAll();
+    },
+  });
+
+  const detail = detailQuery.data;
+
+  const blockedReason = !actorId
+    ? '当前账号为只读权限，无法发送回复。'
+    : detail?.unsubscribed
+      ? '此联系人已退订，无法再发送回复。'
+      : detail?.mailboxError
+        ? detail.mailboxError
+        : null;
+
+  const activeDraft = activeId
+    ? (drafts[activeId] ?? {
+        subject:
+          detail?.defaultReplySubject ??
+          formatReplySubject(activeRow?.subject ?? ''),
+        body: '',
+      })
+    : undefined;
+
   return (
     <section
       aria-label={decisions ? '我的决策收件箱' : '统一回信'}
-      className="rounded-lg border bg-card"
+      className="overflow-hidden rounded-lg border bg-card"
     >
-      <h2 className="p-3 text-sm font-semibold">
-        {decisions ? '我的决策收件箱' : '统一回信'}
-      </h2>
-      {review.error && (
-        <p role="alert" className="px-3 text-xs text-status-danger-fg">
-          {review.error.message}
+      {/* Top toolbar */}
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b px-3 py-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <h2 className="mr-1 text-sm font-semibold">
+            {decisions ? '我的决策收件箱' : '统一回信'}
+          </h2>
+          {(
+            [
+              { id: 'all', label: '全部', count: counts.all },
+              { id: 'unreplied', label: '待回复', count: counts.unreplied },
+              { id: 'interested', label: '有意向', count: counts.interested },
+              { id: 'replied', label: '已回复', count: counts.replied },
+              ...(actorId
+                ? [{ id: 'mine', label: '我负责的', count: counts.mine }]
+                : []),
+            ] as { id: InboxFilter; label: string; count: number }[]
+          ).map((item) => {
+            const active = filter === item.id;
+            return (
+              <button
+                key={item.id}
+                type="button"
+                onClick={() => setFilter(item.id)}
+                className={`inline-flex h-7 items-center gap-1 rounded-md px-2 text-xs transition-colors ${
+                  active
+                    ? 'bg-primary text-primary-foreground font-medium'
+                    : 'bg-muted/60 text-muted-foreground hover:bg-muted hover:text-foreground'
+                }`}
+              >
+                <span>{item.label}</span>
+                <span
+                  className={`tabular-nums ${active ? 'text-primary-foreground/85' : 'text-muted-foreground'}`}
+                >
+                  {item.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+
+        <div className="relative w-full sm:w-64">
+          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={search}
+            onChange={(event) => setSearch(event.target.value)}
+            placeholder="搜索创作者、邮箱或主题…"
+            aria-label="搜索回信"
+            className="h-8 pl-8 pr-7 text-xs"
+          />
+          {search && (
+            <button
+              type="button"
+              aria-label="清空搜索"
+              onClick={() => setSearch('')}
+              className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+        </div>
+      </div>
+
+      {notice && (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 border-b bg-status-info-bg px-3 py-1.5 text-xs text-status-info-fg"
+        >
+          <span>{notice}</span>
+          <button
+            type="button"
+            aria-label="关闭提示"
+            onClick={() => setNotice('')}
+            className="text-status-info-fg/80 hover:text-status-info-fg"
+          >
+            <X className="h-3.5 w-3.5" />
+          </button>
+        </div>
+      )}
+
+      {(review.error || messageAction.error) && (
+        <p
+          role="alert"
+          className="border-b bg-status-danger-bg px-3 py-1.5 text-xs text-status-danger-fg"
+        >
+          {review.error?.message || messageAction.error?.message}
         </p>
       )}
-      {inbox.isPending && <Loading />}
+
+      {inbox.isPending && (
+        <div className="p-4">
+          <Loading />
+        </div>
+      )}
       {inbox.error && (
-        <ErrorState error={inbox.error} retry={() => void inbox.refetch()} />
+        <div className="p-4">
+          <ErrorState error={inbox.error} retry={() => void inbox.refetch()} />
+        </div>
       )}
       {inbox.isSuccess && !rows.length && (
-        <EmptyState
-          title={decisions ? '暂无待处理回信' : '暂无已同步回信'}
-          description={
-            decisions
-              ? '已接手且待分类或分类为不确定的回信会显示在这里。'
-              : '发件池同步到的回信会显示在这里。'
-          }
-        />
+        <div className="p-4">
+          <EmptyState
+            title={decisions ? '暂无待处理回信' : '暂无已同步回信'}
+            description={
+              decisions
+                ? '已接手且待分类或分类为不确定的回信会显示在这里。'
+                : '发件池同步到的创作者回信会显示在这里，支持直接原线程回复。'
+            }
+          />
+        </div>
       )}
+
       {rows.length > 0 && (
-        <Table className="table-fixed">
-          <TableHeader>
-            <TableRow>
-              <TableHead className="w-[26%] px-2 sm:px-3 md:w-[18%]">
-                创作者
-              </TableHead>
-              <TableHead className="hidden w-[19%] md:table-cell">
-                发件人邮箱
-              </TableHead>
-              <TableHead>主题和回信摘要</TableHead>
-              <TableHead className="hidden w-[18%] md:table-cell">
-                原发件邮箱
-              </TableHead>
-              <TableHead className="w-[25%] px-2 md:w-[22%] md:px-3">
-                处理
-              </TableHead>
-            </TableRow>
-          </TableHeader>
-          <TableBody>
-            {rows.map((row) => (
-              <TableRow key={row.id}>
-                <TableCell className="px-2 whitespace-normal [overflow-wrap:anywhere] sm:px-3">
-                  <Button
-                    size="sm"
-                    variant="link"
-                    className="h-auto max-w-full justify-start px-0 text-left whitespace-normal break-words"
-                    onClick={() => onCreator(row.creatorId)}
-                  >
-                    {row.creatorName || '打开创作者'}
-                  </Button>
-                  <p className="mt-1 text-xs text-muted-foreground md:hidden">
-                    {row.sender}
-                  </p>
-                </TableCell>
-                <TableCell className="hidden text-xs whitespace-normal [overflow-wrap:anywhere] md:table-cell">
-                  {row.sender}
-                </TableCell>
-                <TableCell className="whitespace-normal [overflow-wrap:anywhere]">
-                  <MailPreview endpoint={`${base}/inbox/${row.id}`} row={row} />
-                </TableCell>
-                <TableCell className="hidden text-xs whitespace-normal break-all md:table-cell">
-                  <p>{row.mailbox}</p>
-                  <p className="text-muted-foreground tabular-nums">
-                    {dateTime(row.receivedAt)}
-                  </p>
-                </TableCell>
-                <TableCell className="space-y-1 px-2 whitespace-normal [overflow-wrap:anywhere] md:px-3">
-                  <Badge
-                    variant={
-                      row.category === '有意向'
-                        ? 'success'
-                        : row.category
-                          ? 'neutral'
-                          : 'warning'
-                    }
-                  >
-                    {row.category ?? '待分类'}
-                  </Badge>
-                  <p className="text-xs text-muted-foreground">
-                    {row.ownerName ?? (row.ownerId ? '已认领' : '未认领')}
-                  </p>
-                  {actorId && !row.ownerId && (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={review.isPending}
-                      onClick={() => review.mutate({ id: row.id })}
-                    >
-                      接手
-                    </Button>
-                  )}
-                  {actorId && actorId === row.ownerId && (
-                    <form
-                      className="flex flex-wrap items-center gap-1"
-                      onSubmit={(event) => {
-                        event.preventDefault();
-                        const value = new FormData(event.currentTarget).get(
-                          'category',
-                        );
-                        const category = replyCategory.safeParse(value);
-                        if (category.success && !review.isPending)
-                          review.mutate({
-                            id: row.id,
-                            category: category.data,
-                          });
-                      }}
-                    >
-                      <label
-                        className="sr-only"
-                        htmlFor={`reply-category-${row.id}`}
+        <div className="grid min-h-[540px] lg:grid-cols-[360px_minmax(0,1fr)] xl:grid-cols-[390px_minmax(0,1fr)]">
+          {/* Left thread list */}
+          <div
+            className={`flex flex-col border-r bg-card ${
+              mobileDetailOpen ? 'hidden lg:flex' : 'flex'
+            }`}
+          >
+            {!filteredRows.length ? (
+              <div className="p-6 text-center text-xs text-muted-foreground">
+                当前筛选条件下没有匹配的回信。
+              </div>
+            ) : (
+              <ul
+                className="divide-y overflow-y-auto lg:max-h-[720px]"
+                aria-label="回信列表"
+              >
+                {filteredRows.map((row) => {
+                  const selected = row.id === activeId;
+                  const status = rowReplyStatus(row);
+                  const hasDraft = Boolean(drafts[row.id]?.body.trim());
+                  return (
+                    <li key={row.id}>
+                      <button
+                        type="button"
+                        onClick={() => {
+                          setSelectedId(row.id);
+                          setMobileDetailOpen(true);
+                          setNotice('');
+                        }}
+                        className={`block w-full border-l-2 px-3 py-2.5 text-left transition-colors ${
+                          selected
+                            ? 'border-l-primary bg-primary/[0.05]'
+                            : 'border-l-transparent hover:bg-muted/40'
+                        }`}
                       >
-                        回信分类
-                      </label>
-                      <select
-                        key={row.category}
-                        id={`reply-category-${row.id}`}
-                        name="category"
-                        required
-                        defaultValue={row.category ?? ''}
-                        className="h-8 max-w-full rounded-md border border-input bg-card px-2 text-xs"
-                      >
-                        <option value="">选择分类</option>
-                        {replyCategory.options.map((category) => (
-                          <option key={category}>{category}</option>
-                        ))}
-                      </select>
+                        <div className="flex items-baseline justify-between gap-2">
+                          <span className="truncate text-[13px] font-semibold text-foreground">
+                            {row.creatorName || row.sender}
+                          </span>
+                          <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+                            {dateTime(row.receivedAt)}
+                          </span>
+                        </div>
+                        <p className="mt-0.5 truncate text-xs font-medium text-foreground/90">
+                          {row.subject}
+                        </p>
+                        <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
+                          {row.excerpt || '点击查看回信原文'}
+                        </p>
+                        <div className="mt-2 flex flex-wrap items-center gap-1.5">
+                          <Badge variant={status.variant}>{status.label}</Badge>
+                          <Badge variant={categoryVariant(row.category)}>
+                            {row.category ?? '待分类'}
+                          </Badge>
+                          {row.unsubscribed && (
+                            <Badge variant="danger">已退订</Badge>
+                          )}
+                          {hasDraft && <Badge variant="info">草稿未发</Badge>}
+                          <span className="ml-auto truncate text-[11px] text-muted-foreground">
+                            {row.ownerName ??
+                              (row.ownerId ? '已认领' : '未认领')}
+                          </span>
+                        </div>
+                      </button>
+                    </li>
+                  );
+                })}
+              </ul>
+            )}
+
+            {inbox.hasNextPage && (
+              <div className="border-t p-2">
+                <Button
+                  size="sm"
+                  variant="outline"
+                  className="w-full"
+                  disabled={inbox.isFetchingNextPage}
+                  onClick={() => void inbox.fetchNextPage()}
+                >
+                  {inbox.isFetchingNextPage ? '加载中…' : '加载更多回信'}
+                </Button>
+              </div>
+            )}
+          </div>
+
+          {/* Right conversation & reply workspace */}
+          <div
+            className={`min-w-0 flex-col bg-muted/15 ${
+              mobileDetailOpen ? 'flex' : 'hidden lg:flex'
+            }`}
+          >
+            {!activeRow ? (
+              <div className="flex flex-1 items-center justify-center p-8 text-xs text-muted-foreground">
+                从左侧选择一封回信查看全文并回复
+              </div>
+            ) : (
+              <>
+                {/* Thread header */}
+                <div className="flex flex-wrap items-start justify-between gap-2 border-b bg-card px-4 py-3">
+                  <div className="min-w-0 space-y-1">
+                    <div className="flex flex-wrap items-center gap-2">
                       <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        className="-ml-2 h-7 px-1.5 lg:hidden"
+                        onClick={() => setMobileDetailOpen(false)}
+                      >
+                        <ArrowLeft className="h-3.5 w-3.5" />
+                        返回
+                      </Button>
+                      <h3 className="truncate text-sm font-semibold">
+                        {activeRow.creatorName || activeRow.sender}
+                      </h3>
+                      <Badge variant={rowReplyStatus(activeRow).variant}>
+                        {rowReplyStatus(activeRow).label}
+                      </Badge>
+                      {activeRow.unsubscribed && (
+                        <Badge variant="danger">已退订</Badge>
+                      )}
+                    </div>
+                    <div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-xs text-muted-foreground">
+                      <span className="font-mono text-[11px] break-all text-foreground/80">
+                        {activeRow.sender}
+                      </span>
+                      <span>→</span>
+                      <span className="font-mono text-[11px] break-all">
+                        {activeRow.mailbox}
+                      </span>
+                      <Badge variant="neutral" className="text-[10px]">
+                        {activeRow.provider === 'resend' ? 'Resend' : 'Google'}
+                      </Badge>
+                    </div>
+                  </div>
+
+                  {/* Quick triage actions */}
+                  <div className="flex flex-wrap items-center gap-1.5">
+                    {actorId && !activeRow.ownerId && (
+                      <Button
+                        type="button"
                         size="sm"
                         variant="outline"
-                        type="submit"
                         disabled={review.isPending}
+                        onClick={() => review.mutate({ id: activeRow.id })}
                       >
-                        保存
+                        <UserCheck className="h-3.5 w-3.5" />
+                        接手
                       </Button>
-                    </form>
+                    )}
+
+                    {actorId &&
+                      (!activeRow.ownerId || activeRow.ownerId === actorId) && (
+                        <select
+                          aria-label="回信分类"
+                          value={activeRow.category ?? ''}
+                          disabled={review.isPending}
+                          onChange={(event) => {
+                            const parsed = replyCategory.safeParse(
+                              event.target.value,
+                            );
+                            if (parsed.success) {
+                              review.mutate({
+                                id: activeRow.id,
+                                category: parsed.data,
+                              });
+                            }
+                          }}
+                          className="h-8 rounded-md border border-input bg-card px-2 text-xs text-foreground"
+                        >
+                          <option value="" disabled>
+                            标记分类…
+                          </option>
+                          {replyCategory.options.map((cat) => (
+                            <option key={cat} value={cat}>
+                              {cat}
+                            </option>
+                          ))}
+                        </select>
+                      )}
+
+                    {activeRow.ownerId && activeRow.ownerId !== actorId && (
+                      <span className="text-xs text-muted-foreground">
+                        负责人：{activeRow.ownerName ?? '其他成员'}
+                      </span>
+                    )}
+
+                    <Button
+                      type="button"
+                      size="sm"
+                      variant="outline"
+                      onClick={() => onCreator(activeRow.creatorId)}
+                    >
+                      <ExternalLink className="h-3.5 w-3.5" />
+                      创作者档案
+                    </Button>
+                  </div>
+                </div>
+
+                {/* Conversation timeline */}
+                <div className="flex-1 space-y-3 overflow-y-auto p-4 lg:max-h-[460px]">
+                  {detailQuery.isPending && <Loading />}
+                  {detailQuery.error && (
+                    <ErrorState
+                      error={detailQuery.error}
+                      retry={() => void detailQuery.refetch()}
+                    />
                   )}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
-      )}
-      {inbox.hasNextPage && (
-        <div className="border-t p-2">
-          <Button
-            size="sm"
-            variant="outline"
-            disabled={inbox.isFetchingNextPage}
-            onClick={() => void inbox.fetchNextPage()}
-          >
-            加载更多
-          </Button>
+
+                  {detail && (
+                    <>
+                      {/* Collapsible original outreach email */}
+                      <OriginalOutreachCard root={detail.thread.root} />
+
+                      {/* Chronological messages */}
+                      {detail.thread.items.map((item) => {
+                        if (item.kind === 'inbound') {
+                          const isCurrent = item.id === detail.id;
+                          return (
+                            <article
+                              key={`in-${item.id}`}
+                              className={`rounded-lg border bg-card p-3.5 shadow-xs ${
+                                isCurrent
+                                  ? 'border-status-success-fg/30 ring-1 ring-status-success-fg/15'
+                                  : ''
+                              }`}
+                            >
+                              <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b pb-2">
+                                <div className="flex flex-wrap items-center gap-1.5">
+                                  <Badge variant="success">创作者来信</Badge>
+                                  <span className="text-xs font-medium text-foreground">
+                                    {item.sender}
+                                  </span>
+                                  {item.category && (
+                                    <Badge
+                                      variant={categoryVariant(item.category)}
+                                    >
+                                      {item.category}
+                                    </Badge>
+                                  )}
+                                </div>
+                                <span className="text-[11px] text-muted-foreground tabular-nums">
+                                  {dateTime(item.at)}
+                                </span>
+                              </div>
+                              <p className="mb-2 text-xs font-semibold text-foreground [overflow-wrap:anywhere]">
+                                {item.original?.subject || item.subject}
+                              </p>
+                              {item.original?.truncated && (
+                                <p className="mb-2 text-[11px] text-muted-foreground">
+                                  邮件原文较长，以下显示已保存的正文内容。
+                                </p>
+                              )}
+                              {item.original?.html ? (
+                                <RenderedEmail
+                                  html={item.original.html}
+                                  text={item.original.text}
+                                />
+                              ) : (
+                                <div className="text-[13px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
+                                  {(item.original?.text ?? item.body).trim() ||
+                                    '这封邮件没有可显示的正文。'}
+                                </div>
+                              )}
+                            </article>
+                          );
+                        }
+
+                        const [statusLabel, statusVariant] =
+                          replyDeliveryMeta[item.status];
+                        return (
+                          <article
+                            key={`out-${item.id}`}
+                            className="rounded-lg border border-primary/20 bg-primary/[0.03] p-3.5"
+                          >
+                            <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b border-primary/10 pb-2">
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Badge
+                                  variant={
+                                    item.kind === 'outbound_reply'
+                                      ? 'info'
+                                      : 'neutral'
+                                  }
+                                >
+                                  {item.kind === 'outbound_reply'
+                                    ? '团队回复'
+                                    : '自动跟进'}
+                                </Badge>
+                                <Badge variant={statusVariant}>
+                                  {item.status === 'sent' && (
+                                    <CheckCircle2 className="mr-0.5 h-3 w-3" />
+                                  )}
+                                  {(item.status === 'queued' ||
+                                    item.status === 'sending') && (
+                                    <Clock className="mr-0.5 h-3 w-3" />
+                                  )}
+                                  {statusLabel}
+                                </Badge>
+                                <span className="text-xs text-muted-foreground">
+                                  {item.actorName ? `${item.actorName} · ` : ''}
+                                  {item.mailbox}
+                                </span>
+                              </div>
+                              <div className="flex items-center gap-2">
+                                <span className="text-[11px] text-muted-foreground tabular-nums">
+                                  {item.sentAt
+                                    ? `发送于 ${dateTime(item.sentAt)}`
+                                    : `提交于 ${dateTime(item.at)}`}
+                                </span>
+                                {actorId && item.status === 'queued' && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="ghost"
+                                    className="h-6 px-1.5 text-[11px] text-status-danger-fg hover:text-status-danger-fg"
+                                    disabled={messageAction.isPending}
+                                    onClick={() =>
+                                      messageAction.mutate({
+                                        messageId: item.id,
+                                        kind: 'cancel',
+                                      })
+                                    }
+                                  >
+                                    取消发送
+                                  </Button>
+                                )}
+                                {admin && item.status === 'failed' && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant="outline"
+                                    className="h-6 px-2 text-[11px]"
+                                    disabled={messageAction.isPending}
+                                    onClick={() =>
+                                      messageAction.mutate({
+                                        messageId: item.id,
+                                        kind: 'retry',
+                                      })
+                                    }
+                                  >
+                                    <RefreshCw className="h-3 w-3" />
+                                    重试
+                                  </Button>
+                                )}
+                              </div>
+                            </div>
+                            <p className="mb-1.5 text-xs font-medium text-foreground/90 [overflow-wrap:anywhere]">
+                              {item.subject}
+                            </p>
+                            {item.error && (
+                              <p className="mb-2 rounded bg-status-warning-bg px-2 py-1 text-xs text-status-warning-fg">
+                                {item.error}
+                              </p>
+                            )}
+                            <div className="text-[13px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
+                              {item.body}
+                            </div>
+                          </article>
+                        );
+                      })}
+                    </>
+                  )}
+                </div>
+
+                {/* Inline reply composer */}
+                {detail && activeId && (
+                  <ReplyComposer
+                    key={activeId}
+                    base={base}
+                    replyId={activeId}
+                    creatorName={detail.creatorName}
+                    mailbox={detail.mailbox}
+                    provider={detail.provider}
+                    recipient={detail.sender}
+                    defaultSubject={detail.defaultReplySubject}
+                    blockedReason={blockedReason}
+                    draft={activeDraft}
+                    onDraftChange={(next) =>
+                      setDrafts((current) => ({ ...current, [activeId]: next }))
+                    }
+                    onSent={(result) => {
+                      setDrafts((current) => {
+                        const copy = { ...current };
+                        delete copy[activeId];
+                        return copy;
+                      });
+                      setNotice(
+                        `回复已加入优先发送队列（${result.mailbox} → ${result.recipient}），Worker 将在约 15 秒内同线程发出。`,
+                      );
+                      void invalidateAll();
+                    }}
+                  />
+                )}
+              </>
+            )}
+          </div>
         </div>
       )}
     </section>
+  );
+}
+
+function OriginalOutreachCard({
+  root,
+}: {
+  root: OutreachInboxDetail['thread']['root'];
+}) {
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="rounded-lg border bg-card/80">
+      <button
+        type="button"
+        onClick={() => setOpen((value) => !value)}
+        className="flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs hover:bg-muted/40"
+      >
+        <span className="flex min-w-0 items-center gap-1.5 text-muted-foreground">
+          {open ? (
+            <ChevronDown className="h-3.5 w-3.5 shrink-0" />
+          ) : (
+            <ChevronRight className="h-3.5 w-3.5 shrink-0" />
+          )}
+          <Mail className="h-3.5 w-3.5 shrink-0" />
+          <span className="shrink-0 font-medium text-foreground">首封邀约</span>
+          <span className="truncate">{root.subject}</span>
+        </span>
+        <span className="shrink-0 text-[11px] text-muted-foreground tabular-nums">
+          {root.sentAt ? dateTime(root.sentAt) : ''}
+        </span>
+      </button>
+      {open && (
+        <div className="border-t px-3.5 py-3">
+          <p className="mb-2 text-[11px] text-muted-foreground">
+            发件：{root.mailbox} → 收件：{root.recipient}
+          </p>
+          <div className="text-xs leading-relaxed whitespace-pre-wrap text-foreground/90 [overflow-wrap:anywhere]">
+            {root.body}
+          </div>
+        </div>
+      )}
+    </div>
   );
 }

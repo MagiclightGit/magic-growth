@@ -281,6 +281,13 @@
       "when": 1796646034322,
       "tag": "0039_fluffy_norrin_radd",
       "breakpoints": true
+    },
+    {
+      "idx": 40,
+      "version": "7",
+      "when": 1796783698636,
+      "tag": "0040_faulty_nightmare",
+      "breakpoints": true
     }
   ]
 }

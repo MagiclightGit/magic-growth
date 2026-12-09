@@ -155,6 +155,9 @@ export default function OutreachPage() {
       void client.invalidateQueries({ queryKey: ['outreach-detail', base] });
       void client.invalidateQueries({ queryKey: ['outreach-today', base] });
       void client.invalidateQueries({ queryKey: ['outreach-inbox', base] });
+      void client.invalidateQueries({
+        queryKey: ['outreach-inbox-detail', base],
+      });
       void client.invalidateQueries({ queryKey: ['outreach-mailbox'] });
     };
     stream.addEventListener('messages-changed', refreshMailState);
@@ -162,13 +165,15 @@ export default function OutreachPage() {
     return () => stream.close();
   }, [base, client, product]);
   function showDetail(key: 'creator' | 'batch', id?: string) {
+    const inboxDetail =
+      key === 'creator' && (view === 'inbox' || view === 'decisions');
     const next = new URLSearchParams(params);
     next.delete('batch');
     next.delete('creator');
     if (id) next.set(key, id);
-    setParams(next);
+    setParams(next, { preventScrollReset: inboxDetail });
     setForm(null);
-    window.scrollTo(0, 0);
+    if (!inboxDetail) window.scrollTo(0, 0);
   }
   function changeView(value: string, nextContactTab?: 'available' | 'missing') {
     const next = new URLSearchParams(params);
@@ -295,6 +300,7 @@ export default function OutreachPage() {
               base={base}
               onCreator={(id) => showDetail('creator', id)}
               actorId={writable ? member.data?.id : undefined}
+              admin={admin}
               decisions={view === 'decisions'}
             />
           )}
@@ -657,6 +663,7 @@ export default function OutreachPage() {
               mailbox={mailbox.data}
               writable={writable}
               admin={admin}
+              modal={view === 'inbox' || view === 'decisions'}
               onClose={() => showDetail('creator')}
               onDeleted={() => {
                 showDetail('creator');

@@ -33,6 +33,7 @@ import {
   outreachBatchSendInput,
   outreachEmail,
   outreachFollowupInput,
+  outreachReplySendInput,
   outreachSendInput,
   productId,
   youtubeImportInput,
@@ -419,6 +420,22 @@ class OutreachController {
       parse(z.uuid(), id),
       req.member.id,
       category,
+    );
+  }
+
+  @Post(':product/inbox/:id/reply')
+  @Roles('admin', 'operator')
+  async sendReply(
+    @Param('product') raw: string,
+    @Param('id') id: string,
+    @Req() req: AuthRequest,
+    @Body() body: unknown,
+  ) {
+    return this.mail.replyToInbox(
+      await this.require(raw, true),
+      parse(z.uuid(), id),
+      req.member.id,
+      parse(outreachReplySendInput, body),
     );
   }
 
