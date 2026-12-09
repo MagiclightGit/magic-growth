@@ -52,7 +52,7 @@ const mailTags = [
 ];
 const mailAttributes = ['href', 'colspan', 'rowspan'];
 
-function RenderedEmail({ html, text }: { html: string; text: string }) {
+export function RenderedEmail({ html, text }: { html: string; text: string }) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const container = ref.current;

@@ -1,4 +1,10 @@
-import { useId, useRef, useState, type FormEvent } from 'react';
+import {
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type FormEvent,
+} from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   OUTREACH_SEND_WINDOWS,
@@ -18,7 +24,9 @@ import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { ErrorState, Loading } from '@/components/page-state';
 import { api, dateTime, post } from '@/lib/api';
+import { CornerUpLeft } from 'lucide-react';
 import { ContactSection, CooperationSection } from './creator-engagement';
+import { ReplyComposer } from './outreach-reply-composer';
 export { MailboxStatus } from './outreach-mailboxes';
 
 const mailStatus = {
@@ -51,6 +59,7 @@ export function CreatorDetail({
   mailbox,
   writable,
   admin,
+  modal = false,
   onClose,
   onDeleted,
   onBatch,
@@ -60,6 +69,7 @@ export function CreatorDetail({
   mailbox?: OutreachMailbox;
   writable: boolean;
   admin: boolean;
+  modal?: boolean;
   onClose: () => void;
   onDeleted: () => void;
   onBatch: (id: string) => void;
@@ -67,6 +77,12 @@ export function CreatorDetail({
   const [tab, setTab] = useState<DetailTab>('mail');
   const [composing, setComposing] = useState(false);
   const composeId = useId();
+  const detailTitleId = useId();
+  const dialogRef = useRef<HTMLDialogElement>(null);
+  useLayoutEffect(() => {
+    const dialog = dialogRef.current;
+    if (dialog && !dialog.open) dialog.showModal();
+  }, [modal]);
   const client = useQueryClient();
   const [notice, setNotice] = useState('');
   const detail = useQuery({
@@ -97,6 +113,10 @@ export function CreatorDetail({
       queryKey: ['outreach-creator-summary', base],
     });
     void client.invalidateQueries({ queryKey: ['outreach-today', base] });
+    void client.invalidateQueries({ queryKey: ['outreach-inbox', base] });
+    void client.invalidateQueries({
+      queryKey: ['outreach-inbox-detail', base],
+    });
   };
 
   const updateEngagementCache = (
@@ -129,7 +149,7 @@ export function CreatorDetail({
   const stageLabel = creator?.engagement?.cooperation?.stage;
   const messageCount = messages?.length ?? 0;
 
-  return (
+  const content = (
     <section
       className="min-w-0 rounded-lg border bg-card"
       aria-label="创作者详情"
@@ -138,7 +158,10 @@ export function CreatorDetail({
       <div className="flex flex-wrap items-start justify-between gap-2 border-b p-3">
         <div className="min-w-0 space-y-1">
           <div className="flex flex-wrap items-center gap-2">
-            <h2 className="min-w-0 text-sm font-semibold break-all">
+            <h2
+              id={detailTitleId}
+              className="min-w-0 text-sm font-semibold break-all"
+            >
               {creator?.name || '创作者详情'}
             </h2>
             {creator?.deletedAt && <Badge variant="neutral">已删除</Badge>}
@@ -220,7 +243,14 @@ export function CreatorDetail({
               onDeleted={onDeleted}
             />
           )}
-          <Button variant="ghost" size="sm" onClick={onClose}>
+          <Button
+            variant="ghost"
+            size="sm"
+            onClick={() => {
+              if (dialogRef.current) dialogRef.current.close();
+              else onClose();
+            }}
+          >
             关闭
           </Button>
         </div>
@@ -351,34 +381,43 @@ export function CreatorDetail({
                   </div>
                 ) : (
                   <div className="space-y-2.5">
-                    {messages.map((mail) => (
-                      <MailRecord
-                        key={mail.id}
-                        base={base}
-                        mail={mail}
-                        admin={admin && canEdit}
-                        writable={canEdit}
-                        currentMailbox={Boolean(
-                          mailbox?.mailboxes?.some(
+                    {messages.map((mail) => {
+                      const matchedMailbox = mailbox?.mailboxes?.find(
+                        (item) =>
+                          item.enabled &&
+                          item.provider === mail.provider &&
+                          item.address === mail.mailbox,
+                      );
+                      const isCurrentMailbox = Boolean(
+                        matchedMailbox ??
+                        (mail.provider === 'resend' &&
+                          mailbox?.addresses.includes(mail.mailbox)),
+                      );
+                      return (
+                        <MailRecord
+                          key={mail.id}
+                          base={base}
+                          creatorName={creator.name}
+                          mail={mail}
+                          admin={admin && canEdit}
+                          writable={canEdit}
+                          currentMailbox={isCurrentMailbox}
+                          mailboxPaused={Boolean(
+                            matchedMailbox?.paused ?? mailbox?.paused,
+                          )}
+                          followups={messages.filter(
                             (item) =>
-                              item.enabled &&
-                              item.provider === mail.provider &&
-                              item.address === mail.mailbox,
-                          ) ??
-                          (mail.provider === 'resend' &&
-                            mailbox?.addresses.includes(mail.mailbox)),
-                        )}
-                        followups={messages.filter(
-                          (item) => item.parentId === mail.id,
-                        )}
-                        replies={
-                          replies?.filter(
-                            (reply) => reply.rootId === mail.id,
-                          ) ?? []
-                        }
-                        onChange={refresh}
-                      />
-                    ))}
+                              item.parentId === mail.id && !item.replyToReplyId,
+                          )}
+                          replies={
+                            replies?.filter(
+                              (reply) => reply.rootId === mail.id,
+                            ) ?? []
+                          }
+                          onChange={refresh}
+                        />
+                      );
+                    })}
                   </div>
                 )}
               </div>
@@ -411,6 +450,18 @@ export function CreatorDetail({
         </>
       )}
     </section>
+  );
+  return modal ? (
+    <dialog
+      ref={dialogRef}
+      aria-labelledby={detailTitleId}
+      onClose={onClose}
+      className="fixed inset-0 m-auto max-h-[calc(100dvh-2rem)] w-[calc(100%-2rem)] max-w-4xl overflow-y-auto overscroll-contain rounded-lg bg-card p-0 text-foreground shadow-lg backdrop:overflow-hidden backdrop:overscroll-contain backdrop:bg-black/50"
+    >
+      {content}
+    </dialog>
+  ) : (
+    content
   );
 }
 
@@ -1109,23 +1160,28 @@ function Compose({
 
 function MailRecord({
   base,
+  creatorName,
   mail,
   admin,
   writable,
   currentMailbox,
+  mailboxPaused,
   followups,
   replies,
   onChange,
 }: {
   base: string;
+  creatorName: string;
   mail: OutreachMessage;
   admin: boolean;
   writable: boolean;
   currentMailbox: boolean;
+  mailboxPaused: boolean;
   followups: OutreachMessage[];
   replies: OutreachReply[];
   onChange: (message: string) => void;
 }) {
+  const [replyingToId, setReplyingToId] = useState<string | null>(null);
   const [action, setAction] = useState<
     | 'cancel'
     | 'send-now'
@@ -1182,8 +1238,12 @@ function MailRecord({
           {mailStatus[mail.status][0]}
         </Badge>
         {mail.unsubscribed && <Badge variant="neutral">收件人已退订</Badge>}
-        {mail.parentId && (
-          <Badge variant="info">第 {mail.followupStep} 次跟进</Badge>
+        {mail.replyToReplyId ? (
+          <Badge variant="info">同线程回复</Badge>
+        ) : (
+          mail.parentId && (
+            <Badge variant="info">第 {mail.followupStep} 次跟进</Badge>
+          )
         )}
         {mail.templateId && (
           <Badge variant="info">
@@ -1210,19 +1270,66 @@ function MailRecord({
         </summary>
         <p className="mt-1 whitespace-pre-wrap break-words">{mail.body}</p>
       </details>
-      {replies.map((reply) => (
-        <div key={reply.id} className="border-t pt-2">
-          <div className="flex flex-wrap items-center gap-2">
-            <Badge variant="success">已收到回复</Badge>
-            <span className="min-w-0 text-xs break-all text-muted-foreground tabular-nums">
-              {reply.sender} · {dateTime(reply.receivedAt)}
-            </span>
+      {replies.map((reply) => {
+        const isReplying = replyingToId === reply.id;
+        const replyBlockedReason = mail.unsubscribed
+          ? '此联系人已退订，无法再发送回复。'
+          : !currentMailbox
+            ? '原发件邮箱已停用或不在当前发件池中。'
+            : mailboxPaused
+              ? '原发件邮箱已暂停，请在顶部恢复后再回复。'
+              : null;
+        return (
+          <div key={reply.id} className="border-t pt-2">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <Badge variant="success">已收到回复</Badge>
+                {reply.category && (
+                  <Badge variant="neutral">{reply.category}</Badge>
+                )}
+                <span className="min-w-0 text-xs break-all text-muted-foreground tabular-nums">
+                  {reply.sender} · {dateTime(reply.receivedAt)}
+                </span>
+              </div>
+              {writable && (
+                <Button
+                  type="button"
+                  size="sm"
+                  variant={isReplying ? 'secondary' : 'outline'}
+                  className="h-7 px-2 text-xs"
+                  onClick={() => setReplyingToId(isReplying ? null : reply.id)}
+                >
+                  <CornerUpLeft className="h-3.5 w-3.5" />
+                  {isReplying ? '收起回复' : '同线程回复'}
+                </Button>
+              )}
+            </div>
+            <p className="mt-1 whitespace-pre-wrap break-words">
+              {reply.body || '无可显示的文本'}
+            </p>
+            {isReplying && writable && (
+              <ReplyComposer
+                base={base}
+                replyId={reply.id}
+                creatorName={creatorName}
+                mailbox={mail.mailbox}
+                provider={mail.provider}
+                recipient={reply.sender}
+                defaultSubject={reply.subject || mail.subject}
+                blockedReason={replyBlockedReason}
+                compact
+                onCancel={() => setReplyingToId(null)}
+                onSent={(result) => {
+                  setReplyingToId(null);
+                  onChange(
+                    `回复已加入优先发送队列（${result.mailbox} → ${result.recipient}），Worker 将在约 15 秒内同线程发出。`,
+                  );
+                }}
+              />
+            )}
           </div>
-          <p className="mt-1 whitespace-pre-wrap break-words">
-            {reply.body || '无可显示的文本'}
-          </p>
-        </div>
-      ))}
+        );
+      })}
       {writable && (
         <div className="flex flex-wrap gap-2">
           {mail.status === 'queued' && (

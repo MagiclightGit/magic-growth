@@ -9,6 +9,7 @@ import {
   text,
   timestamp,
   unique,
+  uniqueIndex,
   uuid,
   type AnyPgColumn,
 } from 'drizzle-orm/pg-core';
@@ -167,6 +168,9 @@ export const messages = pgTable(
     actorId: text('actor_id').notNull(),
     key: uuid('request_key'),
     parentId: uuid('parent_id').references((): AnyPgColumn => messages.id),
+    replyToReplyId: uuid('reply_to_reply_id').references(
+      (): AnyPgColumn => replies.id,
+    ),
     followupStep: integer('followup_step').$type<1 | 2>().notNull().default(1),
     followupPlan: jsonb('followup_plan').$type<OutreachFollowupPlan>(),
     followupsStoppedAt: time('followups_stopped_at'),
@@ -198,10 +202,9 @@ export const messages = pgTable(
   },
   (t) => [
     unique('outreach_message_request_unique').on(t.product, t.actorId, t.key),
-    unique('outreach_message_followup_step_unique').on(
-      t.parentId,
-      t.followupStep,
-    ),
+    uniqueIndex('outreach_message_followup_step_unique')
+      .on(t.parentId, t.followupStep)
+      .where(sql`${t.parentId} is not null and ${t.replyToReplyId} is null`),
     unique('outreach_gmail_message_unique').on(t.mailbox, t.gmailId),
     unique('outreach_resend_message_unique').on(t.resendId),
     index('outreach_message_creator_idx').on(
@@ -209,6 +212,9 @@ export const messages = pgTable(
       t.creatorId,
       t.createdAt,
     ),
+    index('outreach_message_reply_to_idx')
+      .on(t.replyToReplyId)
+      .where(sql`${t.replyToReplyId} is not null`),
     index('outreach_message_queue_idx').on(t.mailbox, t.status, t.sendAt),
     index('outreach_message_thread_sync_idx')
       .on(t.mailbox, t.syncedAt)
@@ -225,6 +231,7 @@ export const replies = pgTable(
       .notNull()
       .references(() => messages.id),
     externalId: text('gmail_id').notNull(),
+    messageId: text('message_id'),
     sender: text('sender').notNull(),
     body: text('body').notNull(),
     original: jsonb('original').$type<OutreachReplyOriginal>(),

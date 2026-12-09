@@ -94,6 +94,7 @@ export class ResendOutreach {
       `/emails/receiving/${encodeURIComponent(id)}?html_format=cid`,
       receivedMail.extend({
         subject: z.string().nullish(),
+        message_id: z.string().nullish(),
         text: z.string().nullable(),
         html: z.string().nullish(),
         headers: z.record(z.string(), z.string()),
@@ -120,8 +121,9 @@ export class ResendOutreach {
       body: string;
       htmlBody?: string | null;
     },
-    parentMessageId?: string,
+    threading?: MailThreading,
   ) {
+    const resolved = resolveThreading(threading);
     return this.request('/emails', z.object({ id: z.string().min(1) }), {
       key: `creator-outreach/${mail.id}`,
       body: {
@@ -131,15 +133,77 @@ export class ResendOutreach {
         subject: mail.subject,
         text: mail.body,
         ...(mail.htmlBody && { html: mail.htmlBody }),
-        ...(parentMessageId && {
+        ...(resolved && {
           headers: {
-            'In-Reply-To': parentMessageId,
-            References: parentMessageId,
+            'In-Reply-To': resolved.inReplyTo,
+            References: resolved.references,
           },
         }),
       },
     });
   }
+}
+
+export type MailThreading = string | { inReplyTo: string; references?: string };
+
+export function resolveThreading(
+  threading?: MailThreading,
+): { inReplyTo: string; references: string } | null {
+  if (!threading) return null;
+  if (typeof threading === 'string') {
+    const id = normalizeRfcMessageId(threading);
+    return id ? { inReplyTo: id, references: id } : null;
+  }
+  const inReplyTo = normalizeRfcMessageId(threading.inReplyTo);
+  if (!inReplyTo) return null;
+  const references = threading.references?.trim() || inReplyTo;
+  return { inReplyTo, references };
+}
+
+export function normalizeRfcMessageId(
+  raw: string | null | undefined,
+): string | null {
+  if (!raw) return null;
+  const trimmed = raw.trim();
+  if (/^<[^<>\s]+@[^<>\s]+>$/.test(trimmed)) return trimmed;
+  if (/^[^<>\s]+@[^<>\s]+$/.test(trimmed)) return `<${trimmed}>`;
+  const embedded = trimmed.match(/<[^<>\s]+@[^<>\s]+>/)?.[0];
+  return embedded ?? null;
+}
+
+export function buildThreadHeaders(
+  chain: (string | null | undefined)[],
+  preferredInReplyTo?: string | null,
+): { inReplyTo: string; references: string } | undefined {
+  const seen = new Set<string>();
+  const ordered: string[] = [];
+  for (const raw of chain) {
+    const id = normalizeRfcMessageId(raw);
+    if (id && !seen.has(id)) {
+      seen.add(id);
+      ordered.push(id);
+    }
+  }
+  const inReplyTo = normalizeRfcMessageId(preferredInReplyTo) ?? ordered.at(-1);
+  if (!inReplyTo) return undefined;
+  if (!seen.has(inReplyTo)) ordered.push(inReplyTo);
+  return {
+    inReplyTo,
+    references: ordered.join(' '),
+  };
+}
+
+export function replyMessageId(
+  headers: Record<string, string>,
+  fallback?: string | null,
+): string | null {
+  for (const [name, value] of Object.entries(headers)) {
+    if (name.toLowerCase() === 'message-id') {
+      const normalized = normalizeRfcMessageId(value);
+      if (normalized) return normalized;
+    }
+  }
+  return normalizeRfcMessageId(fallback);
 }
 
 export function replyAddress(from: string) {

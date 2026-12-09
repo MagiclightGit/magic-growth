@@ -15,6 +15,7 @@ import {
   eq,
   getTableColumns,
   inArray,
+  isNotNull,
   isNull,
   or,
   sql,
@@ -26,6 +27,7 @@ import {
   outreach,
 } from '@guangmo/database';
 import {
+  formatReplySubject,
   outreachMailConfig,
   pickRandomEasternSendTime,
   type GmailMailboxCreateInput,
@@ -34,9 +36,14 @@ import {
   type MagicTattooTemplateId,
   type OutreachBatchSendInput,
   type OutreachBatchSendResult,
+  type OutreachInboxDetail,
+  type OutreachInboxItem,
   type OutreachMailbox,
   type OutreachMailboxItem,
   type OutreachProvider,
+  type OutreachReplySendInput,
+  type OutreachReplySendResult,
+  type OutreachThreadItem,
   type ReplyCategory,
   type outreachFollowupInput,
   type outreachSendInput,
@@ -600,10 +607,16 @@ export class MailService {
         rootId: replies.rootId,
         sender: replies.sender,
         body: replies.body,
+        subject: sql<
+          string | null
+        >`nullif(${replies.original}->>'subject', '')`,
+        category: replies.category,
+        ownerName: auth.user.name,
         receivedAt: replies.receivedAt,
       })
       .from(replies)
       .innerJoin(messages, eq(replies.rootId, messages.id))
+      .leftJoin(auth.user, eq(auth.user.id, replies.ownerId))
       .where(
         and(eq(messages.product, product), eq(messages.creatorId, creatorId)),
       )
@@ -623,6 +636,7 @@ export class MailService {
           id,
           creatorId,
           parentId,
+          replyToReplyId,
           followupStep,
           followupPlan,
           followupsStoppedAt,
@@ -645,6 +659,7 @@ export class MailService {
           id,
           creatorId,
           parentId,
+          replyToReplyId,
           followupStep,
           automaticFollowups: followupPlan !== null,
           followupsStoppedAt,
@@ -721,12 +736,19 @@ export class MailService {
     return rows[0];
   }
 
-  inbox(product: string, before?: string, decisionOwner?: string) {
-    return this.database.db
+  async inbox(
+    product: string,
+    before?: string,
+    decisionOwner?: string,
+  ): Promise<OutreachInboxItem[]> {
+    const db = this.database.db;
+    const rows = await db
       .select({
         id: replies.id,
+        rootId: replies.rootId,
         creatorId: messages.creatorId,
         creatorName: creators.name,
+        provider: messages.provider,
         mailbox: messages.mailbox,
         sender: replies.sender,
         subject: sql<string>`coalesce(nullif(${replies.original}->>'subject', ''), ${messages.subject})`,
@@ -735,6 +757,7 @@ export class MailService {
         category: replies.category,
         ownerId: replies.ownerId,
         ownerName: auth.user.name,
+        unsubscribed: sql<boolean>`exists (select 1 from ${unsubscribes} where ${unsubscribes.recipient} = ${replies.sender})`,
       })
       .from(replies)
       .innerJoin(messages, eq(messages.id, replies.rootId))
@@ -763,22 +786,411 @@ export class MailService {
       )
       .orderBy(desc(replies.receivedAt), desc(replies.id))
       .limit(50);
+
+    if (!rows.length) return [];
+
+    const rootIds = [...new Set(rows.map((row) => row.rootId))];
+    const outboundReplies = await db
+      .select({
+        id: messages.id,
+        parentId: messages.parentId,
+        replyToReplyId: messages.replyToReplyId,
+        status: messages.status,
+        sendAt: messages.sendAt,
+        sentAt: messages.sentAt,
+        createdAt: messages.createdAt,
+        error: messages.error,
+      })
+      .from(messages)
+      .where(
+        and(
+          eq(messages.product, product),
+          inArray(messages.parentId, rootIds),
+          isNotNull(messages.replyToReplyId),
+        ),
+      )
+      .orderBy(desc(messages.createdAt), desc(messages.id));
+
+    return rows.map((row) => {
+      const matching = outboundReplies.filter(
+        (item) =>
+          item.status !== 'stopped' &&
+          (item.replyToReplyId === row.id ||
+            (item.parentId === row.rootId &&
+              item.createdAt.getTime() >= row.receivedAt.getTime())),
+      );
+      const latest = matching[0] ?? null;
+      return {
+        ...row,
+        receivedAt: row.receivedAt.toISOString(),
+        replyCount: matching.length,
+        latestOperatorReply: latest
+          ? {
+              id: latest.id,
+              status: latest.status,
+              sendAt: latest.sendAt.toISOString(),
+              sentAt: latest.sentAt ? latest.sentAt.toISOString() : null,
+              error: latest.error,
+            }
+          : null,
+      };
+    });
   }
 
-  async replyPreview(product: string, id: string) {
-    const [reply] = await this.database.db
+  async replyPreview(
+    product: string,
+    id: string,
+  ): Promise<OutreachInboxDetail> {
+    const db = this.database.db;
+    const [reply] = await db
       .select({
+        id: replies.id,
+        rootId: replies.rootId,
+        creatorId: messages.creatorId,
+        creatorName: creators.name,
+        creatorDeletedAt: creators.deletedAt,
+        provider: messages.provider,
+        mailbox: messages.mailbox,
         sender: replies.sender,
         recipient: messages.mailbox,
         occurredAt: replies.receivedAt,
         original: replies.original,
         savedExcerpt: replies.body,
+        category: replies.category,
+        ownerId: replies.ownerId,
+        ownerName: auth.user.name,
+        rootSubject: messages.subject,
+        rootBody: messages.body,
+        rootRecipient: messages.recipient,
+        rootSentAt: messages.sentAt,
+        unsubscribed: sql<boolean>`exists (select 1 from ${unsubscribes} where ${unsubscribes.recipient} = ${replies.sender})`,
       })
       .from(replies)
       .innerJoin(messages, eq(messages.id, replies.rootId))
+      .innerJoin(
+        creators,
+        and(eq(creators.id, messages.creatorId), eq(creators.product, product)),
+      )
+      .leftJoin(auth.user, eq(auth.user.id, replies.ownerId))
       .where(and(eq(replies.id, id), eq(messages.product, product)));
     if (!reply) throw new NotFoundException('回信不存在');
-    return reply;
+
+    const [mailboxRow] = await db
+      .select({
+        provider: mailboxes.provider,
+        enabled: mailboxes.enabled,
+        paused: mailboxes.paused,
+        status: mailboxes.status,
+        error: mailboxes.error,
+      })
+      .from(mailboxes)
+      .where(eq(mailboxes.address, reply.mailbox))
+      .limit(1);
+
+    const mailboxAvailable =
+      !reply.creatorDeletedAt &&
+      (reply.provider === 'resend'
+        ? config.addresses.includes(reply.mailbox) &&
+          (!mailboxRow || mailboxRow.enabled)
+        : Boolean(
+            mailboxRow && mailboxRow.provider === 'gmail' && mailboxRow.enabled,
+          ));
+    const mailboxPaused = Boolean(mailboxRow?.paused);
+    const mailboxError = reply.creatorDeletedAt
+      ? '创作者已从资源库删除，无法继续回复'
+      : !mailboxAvailable
+        ? '原发件邮箱已停用或不在当前发件池中'
+        : mailboxPaused
+          ? '原发件邮箱已暂停，请在顶部恢复后再回复'
+          : mailboxRow?.status === 'failed'
+            ? (mailboxRow.error ?? '原发件邮箱连接异常，请检查状态')
+            : null;
+
+    const [threadReplies, threadMessages] = await Promise.all([
+      db
+        .select({
+          id: replies.id,
+          sender: replies.sender,
+          body: replies.body,
+          original: replies.original,
+          receivedAt: replies.receivedAt,
+          category: replies.category,
+          ownerId: replies.ownerId,
+          ownerName: auth.user.name,
+        })
+        .from(replies)
+        .leftJoin(auth.user, eq(auth.user.id, replies.ownerId))
+        .where(eq(replies.rootId, reply.rootId))
+        .orderBy(asc(replies.receivedAt), asc(replies.id)),
+      db
+        .select({
+          id: messages.id,
+          replyToReplyId: messages.replyToReplyId,
+          mailbox: messages.mailbox,
+          recipient: messages.recipient,
+          subject: messages.subject,
+          body: messages.body,
+          status: messages.status,
+          error: messages.error,
+          sendAt: messages.sendAt,
+          sentAt: messages.sentAt,
+          createdAt: messages.createdAt,
+          actorName: auth.user.name,
+        })
+        .from(messages)
+        .leftJoin(auth.user, eq(auth.user.id, messages.actorId))
+        .where(
+          and(
+            eq(messages.product, product),
+            eq(messages.parentId, reply.rootId),
+          ),
+        )
+        .orderBy(asc(messages.createdAt), asc(messages.id)),
+    ]);
+
+    const items: OutreachThreadItem[] = [
+      ...threadReplies.map((item) => ({
+        kind: 'inbound' as const,
+        id: item.id,
+        sender: item.sender,
+        recipient: reply.mailbox,
+        subject: item.original?.subject || reply.rootSubject,
+        body: item.body,
+        original: item.original,
+        at: item.receivedAt.toISOString(),
+        category: item.category,
+        ownerId: item.ownerId,
+        ownerName: item.ownerName,
+      })),
+      ...threadMessages.map((item) => ({
+        kind: item.replyToReplyId
+          ? ('outbound_reply' as const)
+          : ('outbound_followup' as const),
+        id: item.id,
+        replyToReplyId: item.replyToReplyId,
+        mailbox: item.mailbox,
+        recipient: item.recipient,
+        subject: item.subject,
+        body: item.body,
+        status: item.status,
+        error: item.error,
+        at: (item.sentAt ?? item.createdAt).toISOString(),
+        sendAt: item.sendAt.toISOString(),
+        sentAt: item.sentAt ? item.sentAt.toISOString() : null,
+        actorName: item.actorName,
+      })),
+    ].sort((a, b) => a.at.localeCompare(b.at));
+
+    return {
+      id: reply.id,
+      rootId: reply.rootId,
+      creatorId: reply.creatorId,
+      creatorName: reply.creatorName,
+      provider: reply.provider,
+      mailbox: reply.mailbox,
+      sender: reply.sender,
+      recipient: reply.recipient,
+      occurredAt: reply.occurredAt.toISOString(),
+      original: reply.original,
+      savedExcerpt: reply.savedExcerpt,
+      category: reply.category,
+      ownerId: reply.ownerId,
+      ownerName: reply.ownerName,
+      unsubscribed: reply.unsubscribed,
+      mailboxAvailable,
+      mailboxPaused,
+      mailboxError,
+      rootSubject: reply.rootSubject,
+      defaultReplySubject: formatReplySubject(
+        reply.original?.subject || reply.rootSubject,
+      ),
+      thread: {
+        root: {
+          id: reply.rootId,
+          mailbox: reply.mailbox,
+          recipient: reply.rootRecipient,
+          subject: reply.rootSubject,
+          body: reply.rootBody,
+          sentAt: reply.rootSentAt ? reply.rootSentAt.toISOString() : null,
+        },
+        items,
+      },
+    };
+  }
+
+  async replyToInbox(
+    product: string,
+    id: string,
+    actorId: string,
+    input: OutreachReplySendInput,
+  ): Promise<OutreachReplySendResult> {
+    const db = this.database.db;
+    return db.transaction(async (tx) => {
+      const [existing] = await tx
+        .select({
+          id: messages.id,
+          status: messages.status,
+          subject: messages.subject,
+          mailbox: messages.mailbox,
+          recipient: messages.recipient,
+        })
+        .from(messages)
+        .where(
+          and(
+            eq(messages.product, product),
+            eq(messages.actorId, actorId),
+            eq(messages.key, input.key),
+          ),
+        )
+        .limit(1);
+      if (existing) return existing;
+
+      const [target] = await tx
+        .select({
+          replyId: replies.id,
+          rootId: replies.rootId,
+          sender: replies.sender,
+          original: replies.original,
+          ownerId: replies.ownerId,
+          creatorId: messages.creatorId,
+          provider: messages.provider,
+          mailbox: messages.mailbox,
+          rootStatus: messages.status,
+          rootSubject: messages.subject,
+          creatorDeletedAt: creators.deletedAt,
+        })
+        .from(replies)
+        .innerJoin(messages, eq(messages.id, replies.rootId))
+        .innerJoin(
+          creators,
+          and(
+            eq(creators.id, messages.creatorId),
+            eq(creators.product, product),
+          ),
+        )
+        .where(and(eq(replies.id, id), eq(messages.product, product)))
+        .for('update', { of: replies });
+      if (!target) throw new NotFoundException('回信不存在');
+      if (target.creatorDeletedAt) {
+        throw new ConflictException('创作者已从资源库删除，无法继续回复');
+      }
+      if (target.rootStatus !== 'sent') {
+        throw new ConflictException('原邀约邮件尚未发送完成，无法同线程回复');
+      }
+
+      const [optOut] = await tx
+        .select({ recipient: unsubscribes.recipient })
+        .from(unsubscribes)
+        .where(eq(unsubscribes.recipient, target.sender))
+        .limit(1);
+      if (optOut) {
+        throw new ConflictException('此联系人已退订，无法再发送回复');
+      }
+
+      const [mailboxRow] = await tx
+        .select()
+        .from(mailboxes)
+        .where(eq(mailboxes.address, target.mailbox))
+        .limit(1);
+      if (target.provider === 'resend') {
+        if (!config.addresses.includes(target.mailbox)) {
+          throw new ConflictException('原 Resend 发件地址已不在当前发件池中');
+        }
+        if (mailboxRow?.paused) {
+          throw new ConflictException('原发件箱已暂停，请先恢复后再回复');
+        }
+      } else {
+        if (
+          !mailboxRow ||
+          mailboxRow.provider !== 'gmail' ||
+          !mailboxRow.enabled
+        ) {
+          throw new ConflictException('原 Google 发件箱已停用或不存在');
+        }
+        if (mailboxRow.paused) {
+          throw new ConflictException('原发件箱已暂停，请先恢复后再回复');
+        }
+      }
+
+      if (!target.ownerId) {
+        await tx
+          .update(replies)
+          .set({ ownerId: actorId })
+          .where(and(eq(replies.id, target.replyId), isNull(replies.ownerId)));
+      }
+
+      const subject = formatReplySubject(
+        input.subject?.trim() || target.original?.subject || target.rootSubject,
+      );
+
+      const [created] = await tx
+        .insert(messages)
+        .values({
+          product,
+          actorId,
+          key: input.key,
+          creatorId: target.creatorId,
+          parentId: target.rootId,
+          replyToReplyId: target.replyId,
+          followupStep: 1,
+          mailbox: target.mailbox,
+          provider: target.provider,
+          recipient: target.sender,
+          creatorOutreach: true,
+          subject,
+          body: input.body,
+          sendAt: new Date(),
+        })
+        .onConflictDoNothing({
+          target: [messages.product, messages.actorId, messages.key],
+        })
+        .returning({
+          id: messages.id,
+          status: messages.status,
+          subject: messages.subject,
+          mailbox: messages.mailbox,
+          recipient: messages.recipient,
+        });
+
+      const saved =
+        created ??
+        (
+          await tx
+            .select({
+              id: messages.id,
+              status: messages.status,
+              subject: messages.subject,
+              mailbox: messages.mailbox,
+              recipient: messages.recipient,
+            })
+            .from(messages)
+            .where(
+              and(
+                eq(messages.product, product),
+                eq(messages.actorId, actorId),
+                eq(messages.key, input.key),
+              ),
+            )
+            .limit(1)
+        )[0]!;
+
+      if (created) {
+        await tx.insert(growth.auditLog).values({
+          actorId,
+          objectId: saved.id,
+          action: 'outreach.reply.send',
+          details: {
+            product,
+            replyId: target.replyId,
+            rootId: target.rootId,
+            mailbox: target.mailbox,
+            recipient: target.sender,
+          },
+        });
+      }
+
+      return saved;
+    });
   }
 
   async sentMailPreview(product: string, id: string) {
@@ -831,11 +1243,15 @@ export class MailService {
       if (!item) throw new NotFoundException('回信不存在');
       if (item.ownerId && item.ownerId !== actorId)
         throw new ConflictException('回信已由其他成员接手');
-      if (category && !item.ownerId)
-        throw new ConflictException('请先接手回信');
       const [saved] = await tx
         .update(replies)
-        .set(category ? { category } : { ownerId: actorId })
+        .set(
+          category
+            ? item.ownerId
+              ? { category }
+              : { ownerId: actorId, category }
+            : { ownerId: actorId },
+        )
         .where(eq(replies.id, id))
         .returning({ id: replies.id });
       if (category === '退订') {
@@ -1305,6 +1721,7 @@ export class MailService {
       throw new ConflictException('原信须已由当前可用的发件邮箱发送');
     const target = and(
       eq(messages.parentId, id),
+      isNull(messages.replyToReplyId),
       eq(messages.followupStep, input.step),
     );
     const [existing] = await db.select().from(messages).where(target);
@@ -1317,6 +1734,7 @@ export class MailService {
         .where(
           and(
             eq(messages.parentId, id),
+            isNull(messages.replyToReplyId),
             eq(messages.followupStep, 1),
             eq(messages.status, 'sent'),
           ),
@@ -1350,6 +1768,7 @@ export class MailService {
       })
       .onConflictDoNothing({
         target: [messages.parentId, messages.followupStep],
+        where: sql`${messages.parentId} is not null and ${messages.replyToReplyId} is null`,
       })
       .returning({ id: messages.id });
     if (row) return row;
@@ -1494,6 +1913,7 @@ export class MailService {
         .where(
           and(
             eq(messages.parentId, root.id),
+            isNull(messages.replyToReplyId),
             inArray(messages.status, ['queued', 'failed']),
           ),
         );
@@ -1501,7 +1921,11 @@ export class MailService {
         .update(messages)
         .set({ retryApproved: false })
         .where(
-          and(eq(messages.parentId, root.id), eq(messages.status, 'uncertain')),
+          and(
+            eq(messages.parentId, root.id),
+            isNull(messages.replyToReplyId),
+            eq(messages.status, 'uncertain'),
+          ),
         );
       return { stopped: true };
     });
