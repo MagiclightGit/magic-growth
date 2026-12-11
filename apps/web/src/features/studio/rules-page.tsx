@@ -222,11 +222,19 @@ export default function StudioRulesPage() {
     );
   }
 
+  function switchView(nextView: 'collection' | 'events' | 'rules' | 'sources') {
+    const next = new URLSearchParams(params);
+    next.set('product', targetProduct);
+    if (nextView === 'collection') next.delete('view');
+    else next.set('view', nextView);
+    setParams(next);
+  }
+
   return (
     <>
       <PageHeading
         title="热点工作台"
-        description="查看每日机会及其依据。"
+        description="浏览每日趋势机会、核验三维结论与来源，并管理热点事件与采集词。"
         action={
           view === 'events' &&
           writable && (
@@ -243,12 +251,17 @@ export default function StudioRulesPage() {
       />
       <nav
         aria-label="热点工作台视图"
-        className="mb-3 flex flex-wrap gap-1 rounded-md border bg-card px-2"
+        className="mb-3 flex flex-wrap gap-1 rounded-lg border bg-card px-3"
       >
         {(
           [
             ['collection', '机会推荐'],
-            ['events', '热点事件'],
+            [
+              'events',
+              eventsQuery.data?.length
+                ? `热点事件 (${eventsQuery.data.length})`
+                : '热点事件',
+            ],
             ['rules', '热度规则'],
             ['sources', '数据源管理'],
           ] as const
@@ -259,14 +272,8 @@ export default function StudioRulesPage() {
               key={id}
               type="button"
               aria-current={view === id ? 'page' : undefined}
-              className={`border-b-2 px-3 py-2 text-sm ${view === id ? 'border-primary font-medium text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
-              onClick={() => {
-                const next = new URLSearchParams(params);
-                next.set('product', targetProduct);
-                if (id === 'collection') next.delete('view');
-                else next.set('view', id);
-                setParams(next);
-              }}
+              className={`-mb-px border-b-2 px-3 py-2 text-[13px] ${view === id ? 'border-primary font-medium text-primary' : 'border-transparent text-muted-foreground hover:text-foreground'}`}
+              onClick={() => switchView(id)}
             >
               {label}
             </button>
@@ -280,6 +287,9 @@ export default function StudioRulesPage() {
             product={targetProduct}
             writable={writable}
             manage={view === 'sources'}
+            onOpenSources={
+              canManageSources ? () => switchView('sources') : undefined
+            }
           />
           {view === 'sources' && <FeedSources productScope={targetProduct} />}
         </div>

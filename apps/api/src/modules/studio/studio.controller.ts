@@ -1,6 +1,8 @@
 import {
+  BadRequestException,
   Body,
   Controller,
+  Delete,
   Get,
   Headers,
   Inject,
@@ -12,7 +14,11 @@ import {
 } from '@nestjs/common';
 import { z } from 'zod';
 import {
+  magicLightConnectionInput,
   productId,
+  studioCloneCreateInput,
+  studioCloneGenerateInput,
+  studioCloneUpdateScriptInput,
   studioEditorialStatusSchema,
   studioEventFactUpdateInput,
   studioEventInput,
@@ -32,6 +38,8 @@ import {
 } from '@guangmo/contracts';
 import { Public, Roles, type AuthRequest } from '../auth/auth.guard.js';
 import { parse } from '../../platform/validation.js';
+import { MagicLightService } from './magiclight.service.js';
+import { StudioCloneService } from './studio-clone.service.js';
 import { StudioRulesService } from './studio-rules.service.js';
 import { StudioTemplatesService } from './studio-templates.service.js';
 import { StudioIdeasService } from './studio-ideas.service.js';
@@ -40,6 +48,8 @@ import { StudioVideosService } from './studio-videos.service.js';
 @Controller('studio')
 export class StudioController {
   constructor(
+    @Inject(MagicLightService) private readonly magicLight: MagicLightService,
+    @Inject(StudioCloneService) private readonly clones: StudioCloneService,
     @Inject(StudioRulesService) private readonly rules: StudioRulesService,
     @Inject(StudioTemplatesService)
     private readonly templates: StudioTemplatesService,
@@ -343,5 +353,119 @@ export class StudioController {
       signature,
       body ?? {},
     );
+  }
+
+  // MagicLight Dedicated Account Integration
+  @Get('magiclight')
+  magicLightStatus(@Query('includeConfig') includeConfig?: string) {
+    return this.magicLight.getStatus(
+      includeConfig === 'true' || includeConfig === '1',
+    );
+  }
+
+  @Post('magiclight')
+  @Roles('admin')
+  configureMagicLight(@Body() body: unknown, @Req() req: AuthRequest) {
+    return this.magicLight.configure(
+      parse(magicLightConnectionInput, body),
+      req.member.id,
+    );
+  }
+
+  @Post('magiclight/test')
+  @Roles('admin')
+  testMagicLight() {
+    return this.magicLight.testConnection();
+  }
+
+  @Delete('magiclight')
+  @Roles('admin')
+  disconnectMagicLight(@Req() req: AuthRequest) {
+    return this.magicLight.disconnect(req.member.id);
+  }
+
+  @Post('magiclight/upload')
+  @Roles('admin', 'operator')
+  uploadMagicLightMedia(
+    @Query('ext') ext: string | undefined,
+    @Headers('content-type') contentType: string | undefined,
+    @Req() req: AuthRequest,
+  ) {
+    const body = req.body as unknown;
+    if (!Buffer.isBuffer(body)) {
+      throw new BadRequestException('请以二进制文件流上传视频或商品图片');
+    }
+    return this.clones.uploadMedia({
+      ext: ext || 'mp4',
+      contentType: contentType || 'application/octet-stream',
+      buffer: body,
+    });
+  }
+
+  // Viral Video Clone Workflow (MagicLight video-clone)
+  @Post('clones/identify-product')
+  @Roles('admin', 'operator')
+  identifyCloneProduct(@Body() body: unknown) {
+    const { imageUrl } = parse(
+      z.object({ imageUrl: z.string().trim().url('商品图片地址无效') }),
+      body,
+    );
+    return this.clones.identifyProduct(imageUrl);
+  }
+
+  @Get('clones')
+  listClones(@Query('product') product?: string) {
+    return this.clones.list(parse(productId.optional(), product || undefined));
+  }
+
+  @Get('clones/:id')
+  cloneDetail(@Param('id') id: string, @Query('sync') sync?: string) {
+    return this.clones.detail(
+      parse(z.uuid(), id),
+      sync === 'true' || sync === '1',
+    );
+  }
+
+  @Post('clones')
+  @Roles('admin', 'operator')
+  createClone(@Body() body: unknown, @Req() req: AuthRequest) {
+    return this.clones.create(
+      parse(studioCloneCreateInput, body),
+      req.member.id,
+    );
+  }
+
+  @Patch('clones/:id/script')
+  @Roles('admin', 'operator')
+  updateCloneScript(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: AuthRequest,
+  ) {
+    return this.clones.updateScript(
+      parse(z.uuid(), id),
+      parse(studioCloneUpdateScriptInput, body),
+      req.member.id,
+    );
+  }
+
+  @Post('clones/:id/generate')
+  @Roles('admin', 'operator')
+  generateClone(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: AuthRequest,
+  ) {
+    return this.clones.generate(
+      parse(z.uuid(), id),
+      parse(studioCloneGenerateInput, body ?? {}),
+      req.member.id,
+    );
+  }
+
+  @Post('clones/:id/promote-template')
+  @Roles('admin', 'operator')
+  promoteCloneToTemplate(@Param('id') id: string, @Req() req: AuthRequest) {
+    return this.clones.promoteToTemplate(parse(z.uuid(), id), req.member.id);
   }
 }

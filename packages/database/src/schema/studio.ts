@@ -11,7 +11,12 @@ import {
   uuid,
 } from 'drizzle-orm/pg-core';
 import type {
+  MagicLightRegion,
   StudioCategory,
+  StudioCloneGenerationStatus,
+  StudioCloneProductImage,
+  StudioCloneResult,
+  StudioCloneRunStatus,
   StudioEventSource,
   StudioQcReport,
   StudioRuleDraftInput,
@@ -475,5 +480,103 @@ export const studioScheduleWindows = pgTable(
       t.kind,
       t.windowKey,
     ),
+  ],
+);
+
+export const studioMagiclightConnections = pgTable(
+  'studio_magiclight_connections',
+  {
+    id: text('id').primaryKey(),
+    baseUrl: text('base_url').notNull(),
+    region: text('region').$type<MagicLightRegion>().notNull().default('en'),
+    cdnHost: text('cdn_host')
+      .notNull()
+      .default('https://cdn2-static.magiclight.ai'),
+    credentialsEncrypted: text('credentials_encrypted').notNull(),
+    accountUserId: text('account_user_id'),
+    accountName: text('account_name'),
+    accountEmail: text('account_email'),
+    isVip: boolean('is_vip').notNull().default(false),
+    creditBalance: integer('credit_balance'),
+    status: text('status')
+      .$type<'connected' | 'failed' | 'unconfigured'>()
+      .notNull()
+      .default('unconfigured'),
+    error: text('error'),
+    checkedAt: timestamp('checked_at', { withTimezone: true }),
+    updatedBy: text('updated_by').references(() => user.id),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+);
+
+export const studioCloneRuns = pgTable(
+  'studio_clone_runs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    product: text('product')
+      .notNull()
+      .references(() => products.id),
+    remoteTaskId: text('remote_task_id').notNull().unique(),
+    title: text('title').notNull().default(''),
+    sourceVideoUrl: text('source_video_url').notNull(),
+    trimStartSec: doublePrecision('trim_start_sec').notNull().default(0),
+    trimEndSec: doublePrecision('trim_end_sec').notNull().default(15),
+    durationSec: doublePrecision('duration_sec'),
+    language: text('language').notNull().default('en'),
+    productName: text('product_name').notNull().default(''),
+    sellingPoints: jsonb('selling_points')
+      .$type<string[]>()
+      .notNull()
+      .default([]),
+    requirements: text('requirements').notNull().default(''),
+    productImages: jsonb('product_images')
+      .$type<StudioCloneProductImage[]>()
+      .notNull()
+      .default([]),
+    runStatus: text('run_status')
+      .$type<StudioCloneRunStatus>()
+      .notNull()
+      .default('parsing'),
+    stage: text('stage'),
+    analysisResult: jsonb('analysis_result')
+      .$type<StudioCloneResult | null>()
+      .default(null),
+    errorMessage: text('error_message').notNull().default(''),
+    generationStatus: text('generation_status')
+      .$type<StudioCloneGenerationStatus>()
+      .notNull()
+      .default('idle'),
+    generationTaskId: text('generation_task_id'),
+    generationModel: text('generation_model').notNull().default(''),
+    generationRatio: text('generation_ratio').notNull().default('9:16'),
+    generationResolution: text('generation_resolution')
+      .notNull()
+      .default('720'),
+    generationDurationSec: integer('generation_duration_sec'),
+    outputVideoUrl: text('output_video_url'),
+    generationErrorMessage: text('generation_error_message')
+      .notNull()
+      .default(''),
+    qcReport: jsonb('qc_report').$type<StudioQcReport | null>().default(null),
+    videoId: uuid('video_id').references(() => studioVideos.id, {
+      onDelete: 'set null',
+    }),
+    promotedTemplateId: uuid('promoted_template_id').references(
+      () => studioTemplates.id,
+      { onDelete: 'set null' },
+    ),
+    createdBy: text('created_by').references(() => user.id),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    index('studio_clone_runs_product_idx').on(t.product, t.createdAt),
+    index('studio_clone_runs_status_idx').on(t.runStatus, t.generationStatus),
   ],
 );

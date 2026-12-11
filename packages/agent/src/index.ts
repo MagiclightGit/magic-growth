@@ -212,3 +212,22 @@ export {
   VideoProviderTimeoutError,
   type VideoProviderConfig,
 } from './video-provider.js';
+export {
+  createMagicLightClone,
+  defaultMagicLightCdnHost,
+  generateMagicLightClone,
+  getMagicLightCloneConfig,
+  getMagicLightCloneTask,
+  getMagicLightUserInfo,
+  identifyMagicLightProduct,
+  MagicLightApiError,
+  MagicLightAuthError,
+  normalizeMagicLightBaseUrl,
+  refreshMagicLightToken,
+  runCloneQualityChecks,
+  updateMagicLightCloneScript,
+  uploadMagicLightCloneMedia,
+  type MagicLightRemoteCloneDetail,
+  type MagicLightTokenBundle,
+  type MagicLightUserInfo,
+} from './magiclight-client.js';
