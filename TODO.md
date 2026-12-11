@@ -6,6 +6,8 @@
 
 ## 本轮交付与下一轮顺序
 
+成员初始密码和密码修改的最低长度统一为 9 个字符。
+
 2026-12-02 社媒视频中台与体验反馈（四入口重构，不沿用原型代码）：
 
 - 新增 `packages/contracts/src/studio.ts`、`feedback.ts`，`packages/database/src/schema/studio.ts`、`feedback.ts` 与迁移 `0029_volatile_secret_warriors.sql`（14 张持久化业务表：事件、观测、规则版本与预览、模板与版本、灵感、异步生产任务、视频与修订版本、发布回流、费用账本、调度窗口、体验反馈与截图）。

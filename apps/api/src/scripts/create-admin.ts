@@ -3,7 +3,7 @@ import { Writable } from 'node:stream';
 import { stdin, stdout } from 'node:process';
 import { createDatabase, auth } from '@guangmo/database';
 import { eq } from 'drizzle-orm';
-import { memberInput } from '@guangmo/contracts';
+import { MEMBER_PASSWORD_MIN_LENGTH, memberInput } from '@guangmo/contracts';
 import { provisionMember } from '../modules/members/provision-member.js';
 import { env } from '../config/env.js';
 let muted = false;
@@ -25,7 +25,7 @@ try {
     throw new Error('已有管理员，请登录后在成员管理开通账号');
   const name = await rl.question('管理员姓名：');
   const email = await rl.question('管理员邮箱：');
-  stdout.write('密码（至少12位，输入隐藏）：');
+  stdout.write(`密码（至少 ${MEMBER_PASSWORD_MIN_LENGTH} 个字符，输入隐藏）：`);
   muted = true;
   const password = await rl.question('');
   muted = false;

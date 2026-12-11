@@ -1,3 +1,4 @@
+import { MEMBER_PASSWORD_MIN_LENGTH } from '@guangmo/contracts';
 import { ProductGrants } from './product-grants';
 import { useProducts } from '@/features/products/product-context';
 import {
@@ -82,7 +83,8 @@ export default function MembersPage() {
               <DialogHeader>
                 <DialogTitle>开通成员</DialogTitle>
                 <DialogDescription>
-                  初始密码至少 12 位，请通过安全渠道交付。
+                  初始密码至少 {MEMBER_PASSWORD_MIN_LENGTH}{' '}
+                  个字符，请通过安全渠道交付。
                 </DialogDescription>
               </DialogHeader>
               <form onSubmit={submit} className="space-y-4">
@@ -101,7 +103,7 @@ export default function MembersPage() {
                     name="password"
                     type="password"
                     autoComplete="new-password"
-                    minLength={12}
+                    minLength={MEMBER_PASSWORD_MIN_LENGTH}
                     maxLength={128}
                     required
                   />

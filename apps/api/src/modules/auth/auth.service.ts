@@ -1,6 +1,7 @@
 import { Inject, Injectable } from '@nestjs/common';
 import { betterAuth } from 'better-auth';
 import { drizzleAdapter } from '@better-auth/drizzle-adapter';
+import { MEMBER_PASSWORD_MIN_LENGTH } from '@guangmo/contracts';
 import { schema } from '@guangmo/database';
 import { DatabaseService } from '../../platform/database.module.js';
 import { env } from '../../config/env.js';
@@ -19,7 +20,7 @@ export class AuthService {
       emailAndPassword: {
         enabled: true,
         disableSignUp: true,
-        minPasswordLength: 12,
+        minPasswordLength: MEMBER_PASSWORD_MIN_LENGTH,
         revokeSessionsOnPasswordReset: true,
       },
       user: {

@@ -33,10 +33,17 @@ export const researchInput = z.object({
     .min(10, '研究目标至少需要 10 个字符')
     .max(2000, '研究目标不能超过 2000 个字符'),
 });
+export const MEMBER_PASSWORD_MIN_LENGTH = 9;
 export const memberInput = z.object({
   name: z.string().trim().min(1, '请填写成员姓名').max(80),
   email: z.email({ error: '请填写有效的邮箱地址' }),
-  password: z.string().min(12, '密码至少需要 12 个字符').max(128),
+  password: z
+    .string()
+    .min(
+      MEMBER_PASSWORD_MIN_LENGTH,
+      `密码至少需要 ${MEMBER_PASSWORD_MIN_LENGTH} 个字符`,
+    )
+    .max(128),
   role: roleSchema,
   productIds: z.array(productId).max(100).default([]),
 });
