@@ -6,6 +6,7 @@ import {
   CalendarClock,
   CheckSquare,
   ClipboardCheck,
+  Copy,
   Eye,
   FileText,
   Film,
@@ -75,6 +76,7 @@ const navGroups: NavGroup[] = [
     title: '社媒视频',
     items: [
       { path: '/studio/videos', label: '视频库', icon: Film },
+      { path: '/studio/clones', label: '爆款复刻', icon: Copy },
       { path: '/studio/ideas', label: '灵感库', icon: Lightbulb },
       { path: '/studio/templates', label: '套路与模板', icon: Layers },
       { path: '/studio/rules', label: '热点工作台', icon: SlidersHorizontal },

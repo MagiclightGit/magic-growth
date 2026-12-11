@@ -1,0 +1,601 @@
+import {
+  BadRequestException,
+  ConflictException,
+  Inject,
+  Injectable,
+  NotFoundException,
+} from '@nestjs/common';
+import { and, desc, eq } from 'drizzle-orm';
+import { growth, studio } from '@guangmo/database';
+import type {
+  StudioCategory,
+  StudioCloneCreateInput,
+  StudioCloneGenerateInput,
+  StudioCloneRun,
+  StudioCloneUpdateScriptInput,
+  StudioSegment,
+} from '@guangmo/contracts';
+import {
+  createMagicLightClone,
+  generateMagicLightClone,
+  getMagicLightCloneTask,
+  identifyMagicLightProduct,
+  runCloneQualityChecks,
+  updateMagicLightCloneScript,
+  uploadMagicLightCloneMedia,
+  type MagicLightRemoteCloneDetail,
+} from '@guangmo/agent';
+import { DatabaseService } from '../../platform/database.module.js';
+import { ProductAccess } from '../products/product-access.service.js';
+import { MagicLightService } from './magiclight.service.js';
+import { StudioTemplatesService } from './studio-templates.service.js';
+
+const ALLOWED_VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'm4v']);
+const ALLOWED_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
+
+function transportRun(
+  row: typeof studio.studioCloneRuns.$inferSelect,
+): StudioCloneRun {
+  return {
+    id: row.id,
+    product: row.product,
+    remoteTaskId: row.remoteTaskId,
+    title: row.title,
+    sourceVideoUrl: row.sourceVideoUrl,
+    trimStartSec: row.trimStartSec,
+    trimEndSec: row.trimEndSec,
+    durationSec: row.durationSec,
+    language: row.language,
+    productName: row.productName,
+    sellingPoints: row.sellingPoints ?? [],
+    requirements: row.requirements,
+    productImages: row.productImages ?? [],
+    runStatus: row.runStatus,
+    stage: row.stage,
+    analysisResult: row.analysisResult ?? null,
+    errorMessage: row.errorMessage,
+    generationStatus: row.generationStatus,
+    generationTaskId: row.generationTaskId,
+    generationModel: row.generationModel,
+    generationRatio: row.generationRatio,
+    generationResolution: row.generationResolution,
+    generationDurationSec: row.generationDurationSec,
+    outputVideoUrl: row.outputVideoUrl,
+    generationErrorMessage: row.generationErrorMessage,
+    qcReport: row.qcReport ?? null,
+    videoId: row.videoId,
+    promotedTemplateId: row.promotedTemplateId,
+    createdBy: row.createdBy,
+    createdAt: row.createdAt.toISOString(),
+    updatedAt: row.updatedAt.toISOString(),
+  };
+}
+
+function buildSegmentsFromClone(result: StudioCloneRun['analysisResult']): {
+  script: string;
+  segments: StudioSegment[];
+} {
+  if (!result || !result.shots.length) {
+    return { script: '', segments: [] };
+  }
+  const keys: StudioSegment['key'][] = [
+    'opening',
+    'fact',
+    'explainer',
+    'ending',
+  ];
+  const segments: StudioSegment[] = result.shots.map((shot, idx) => ({
+    key:
+      idx === 0
+        ? 'opening'
+        : idx === result.shots.length - 1
+          ? 'ending'
+          : keys[Math.min(idx, 2)]!,
+    label: `镜头 ${shot.index}${shot.shotType ? ` · ${shot.shotType}` : ''}`,
+    startSec: shot.startSec,
+    endSec: shot.endSec,
+    narration: shot.voiceover?.text || shot.description,
+    caption:
+      shot.onScreenText
+        ?.map((item) => item.adapted)
+        .filter(Boolean)
+        .join(' / ') || shot.description.slice(0, 120),
+    visualCue: shot.prompt,
+  }));
+  const script = result.shots
+    .map(
+      (shot) =>
+        `[${shot.startSec}s-${shot.endSec}s] ${shot.voiceover?.text || shot.description}\nPrompt: ${shot.prompt}`,
+    )
+    .join('\n\n');
+  return { script, segments };
+}
+
+@Injectable()
+export class StudioCloneService {
+  constructor(
+    @Inject(DatabaseService) private readonly database: DatabaseService,
+    @Inject(ProductAccess) private readonly access: ProductAccess,
+    @Inject(MagicLightService) private readonly magicLight: MagicLightService,
+    @Inject(StudioTemplatesService)
+    private readonly templates: StudioTemplatesService,
+  ) {}
+
+  async uploadMedia(params: {
+    ext: string;
+    contentType: string;
+    buffer: Buffer;
+  }) {
+    const ext = params.ext.toLowerCase().replace(/[^a-z0-9]/g, '');
+    const isVideo = ALLOWED_VIDEO_EXTS.has(ext);
+    const isImage = ALLOWED_IMAGE_EXTS.has(ext);
+    if (!isVideo && !isImage) {
+      throw new BadRequestException(
+        '仅支持上传 mp4 / mov / webm 视频或 png / jpg / webp 图片',
+      );
+    }
+    if (!params.buffer || params.buffer.length === 0) {
+      throw new BadRequestException('上传文件为空');
+    }
+    if (isImage && params.buffer.length > 10 * 1024 * 1024) {
+      throw new BadRequestException('商品图片不能超过 10 MB');
+    }
+    if (isVideo && params.buffer.length > 60 * 1024 * 1024) {
+      throw new BadRequestException('上传视频不能超过 60 MB');
+    }
+
+    return this.magicLight.withSession((session) =>
+      uploadMagicLightCloneMedia({
+        baseUrl: session.baseUrl,
+        accessToken: session.accessToken,
+        region: session.region,
+        cdnHost: session.cdnHost,
+        extension: ext,
+        contentType: params.contentType,
+        buffer: params.buffer,
+      }),
+    );
+  }
+
+  async identifyProduct(imageUrl: string) {
+    return this.magicLight.withSession((session) =>
+      identifyMagicLightProduct(session.baseUrl, session.accessToken, imageUrl),
+    );
+  }
+
+  async list(product?: string): Promise<StudioCloneRun[]> {
+    if (product) await this.access.require(product);
+    const rows = await this.database.db
+      .select()
+      .from(studio.studioCloneRuns)
+      .where(
+        and(
+          this.access.condition(studio.studioCloneRuns.product),
+          product ? eq(studio.studioCloneRuns.product, product) : undefined,
+        ),
+      )
+      .orderBy(desc(studio.studioCloneRuns.createdAt))
+      .limit(50);
+    return rows.map(transportRun);
+  }
+
+  async detail(id: string, sync = false): Promise<StudioCloneRun> {
+    const [row] = await this.database.db
+      .select()
+      .from(studio.studioCloneRuns)
+      .where(eq(studio.studioCloneRuns.id, id))
+      .limit(1);
+    if (!row) throw new NotFoundException('爆款复刻任务不存在');
+    await this.access.require(row.product);
+    if (
+      sync &&
+      (row.runStatus === 'parsing' || row.generationStatus === 'queued')
+    ) {
+      const updated = await this.syncFromRemote(row);
+      return transportRun(updated);
+    }
+    return transportRun(row);
+  }
+
+  async create(
+    input: StudioCloneCreateInput,
+    actorId: string,
+  ): Promise<StudioCloneRun> {
+    await this.access.require(input.product, true);
+    const { product, ...payload } = input;
+
+    const remote = await this.magicLight.withSession((session) =>
+      createMagicLightClone(session.baseUrl, session.accessToken, payload),
+    );
+
+    const [created] = await this.database.db
+      .insert(studio.studioCloneRuns)
+      .values({
+        product,
+        remoteTaskId: remote.taskId,
+        title:
+          remote.result?.overview.title ||
+          payload.productName ||
+          '爆款视频复刻任务',
+        sourceVideoUrl: remote.sourceVideoUrl || payload.sourceVideoUrl,
+        trimStartSec: remote.trimStartSec,
+        trimEndSec: remote.trimEndSec,
+        durationSec: remote.durationSec ?? payload.durationSec ?? null,
+        language: remote.language || payload.language,
+        productName: remote.productName || payload.productName,
+        sellingPoints: remote.sellingPoints.length
+          ? remote.sellingPoints
+          : payload.sellingPoints,
+        requirements: remote.requirements || payload.requirements,
+        productImages: remote.productImages.length
+          ? remote.productImages
+          : payload.productImages,
+        runStatus: remote.runStatus,
+        stage: remote.stage,
+        analysisResult: remote.result,
+        errorMessage: remote.errorMessage,
+        generationStatus: remote.generationStatus,
+        generationTaskId: remote.generationTaskId,
+        generationModel: remote.generationModel,
+        generationRatio: remote.generationRatio || '9:16',
+        generationResolution: remote.generationDefinition || '720',
+        generationDurationSec: remote.generationDurationSec,
+        outputVideoUrl: remote.outputVideoUrl,
+        generationErrorMessage: remote.generationErrorMessage,
+        createdBy: actorId,
+      })
+      .returning();
+
+    await this.database.db.insert(growth.auditLog).values({
+      actorId,
+      objectId: created!.id,
+      action: 'studio.clone.created',
+      details: {
+        product,
+        remoteTaskId: remote.taskId,
+        productName: payload.productName,
+      },
+    });
+    return transportRun(created!);
+  }
+
+  async updateScript(
+    id: string,
+    input: StudioCloneUpdateScriptInput,
+    actorId: string,
+  ): Promise<StudioCloneRun> {
+    const [row] = await this.database.db
+      .select()
+      .from(studio.studioCloneRuns)
+      .where(eq(studio.studioCloneRuns.id, id))
+      .limit(1);
+    if (!row) throw new NotFoundException('爆款复刻任务不存在');
+    await this.access.require(row.product, true);
+    if (row.runStatus !== 'ready') {
+      throw new ConflictException('拆解尚未完成，暂无法修改脚本');
+    }
+
+    const remote = await this.magicLight.withSession((session) =>
+      updateMagicLightCloneScript(
+        session.baseUrl,
+        session.accessToken,
+        row.remoteTaskId,
+        input,
+      ),
+    );
+    const updated = await this.applyRemoteDetail(row, remote);
+    await this.database.db.insert(growth.auditLog).values({
+      actorId,
+      objectId: row.id,
+      action: 'studio.clone.script_updated',
+      details: {
+        product: row.product,
+        remoteTaskId: row.remoteTaskId,
+        title: input.result.overview.title,
+      },
+    });
+    return transportRun(updated);
+  }
+
+  async generate(
+    id: string,
+    input: StudioCloneGenerateInput,
+    actorId: string,
+  ): Promise<StudioCloneRun> {
+    const [row] = await this.database.db
+      .select()
+      .from(studio.studioCloneRuns)
+      .where(eq(studio.studioCloneRuns.id, id))
+      .limit(1);
+    if (!row) throw new NotFoundException('爆款复刻任务不存在');
+    await this.access.require(row.product, true);
+    if (row.runStatus !== 'ready') {
+      throw new ConflictException('请等待 AI 拆解完成后再发起生成');
+    }
+
+    const remote = await this.magicLight.withSession((session) =>
+      generateMagicLightClone(
+        session.baseUrl,
+        session.accessToken,
+        row.remoteTaskId,
+        input,
+      ),
+    );
+    const updated = await this.applyRemoteDetail(row, remote);
+    await this.database.db.insert(growth.auditLog).values({
+      actorId,
+      objectId: row.id,
+      action: 'studio.clone.generate_requested',
+      details: {
+        product: row.product,
+        remoteTaskId: row.remoteTaskId,
+        model: input.model,
+        ratio: input.ratio,
+        durationSec: input.durationSec,
+      },
+    });
+    return transportRun(updated);
+  }
+
+  async promoteToTemplate(id: string, actorId: string) {
+    const [row] = await this.database.db
+      .select()
+      .from(studio.studioCloneRuns)
+      .where(eq(studio.studioCloneRuns.id, id))
+      .limit(1);
+    if (!row) throw new NotFoundException('爆款复刻任务不存在');
+    await this.access.require(row.product, true);
+    if (!row.analysisResult) {
+      throw new ConflictException('拆解结果尚未就绪，无法沉淀为模板');
+    }
+
+    const { overview, assets, shots } = row.analysisResult;
+    const sequence = shots
+      .map(
+        (shot) =>
+          `镜头${shot.index}（${shot.startSec}-${shot.endSec}s${shot.shotType ? `·${shot.shotType}` : ''}）：${shot.description}`,
+      )
+      .join(' → ')
+      .slice(0, 2000);
+    const hook = (
+      shots[0]?.voiceover?.text ||
+      shots[0]?.description ||
+      overview.adaptationPlan
+    ).slice(0, 500);
+    const variables = assets.map((asset) => asset.label).slice(0, 12);
+
+    const created = await this.templates.create(
+      {
+        product: row.product,
+        name: `${overview.title.slice(0, 80)}（爆款复刻模板）`,
+        hook,
+        sequence,
+        categories: ['creator_economy' as StudioCategory],
+        variables: variables.length ? variables : ['商品图', '核心卖点'],
+        durationSec: Math.max(
+          5,
+          Math.min(
+            180,
+            Math.round(row.generationDurationSec ?? overview.durationSec),
+          ),
+        ),
+        source: `爆款复刻沉淀（MagicLight Task ${row.remoteTaskId}）`,
+        canvasBinding: `magiclight:video-clone:${row.remoteTaskId}`,
+        canvasVerified: Boolean(row.outputVideoUrl),
+      },
+      actorId,
+    );
+
+    await this.database.db
+      .update(studio.studioCloneRuns)
+      .set({ promotedTemplateId: created.id, updatedAt: new Date() })
+      .where(eq(studio.studioCloneRuns.id, row.id));
+
+    await this.database.db.insert(growth.auditLog).values({
+      actorId,
+      objectId: row.id,
+      action: 'studio.clone.promoted_template',
+      details: { product: row.product, templateId: created.id },
+    });
+    return created;
+  }
+
+  private async syncFromRemote(
+    row: typeof studio.studioCloneRuns.$inferSelect,
+  ) {
+    const remote = await this.magicLight.withSession((session) =>
+      getMagicLightCloneTask(
+        session.baseUrl,
+        session.accessToken,
+        row.remoteTaskId,
+      ),
+    );
+    return this.applyRemoteDetail(row, remote);
+  }
+
+  private async applyRemoteDetail(
+    row: typeof studio.studioCloneRuns.$inferSelect,
+    remote: MagicLightRemoteCloneDetail,
+  ) {
+    const analysisResult = remote.result ?? row.analysisResult;
+    const title =
+      analysisResult?.overview.title ||
+      row.title ||
+      row.productName ||
+      '爆款复刻视频';
+    let qcReport = row.qcReport;
+    let videoId = row.videoId;
+
+    const readyToLand =
+      remote.generationStatus === 'ready' && Boolean(remote.outputVideoUrl);
+    if (readyToLand && remote.outputVideoUrl) {
+      qcReport = runCloneQualityChecks({
+        outputVideoUrl: remote.outputVideoUrl,
+        durationSec:
+          remote.generationDurationSec ??
+          analysisResult?.overview.durationSec ??
+          null,
+        analysisResult,
+      });
+      videoId = await this.deliverToVideoLibrary({
+        row,
+        title,
+        analysisResult,
+        outputVideoUrl: remote.outputVideoUrl,
+        durationSec:
+          remote.generationDurationSec ??
+          (analysisResult
+            ? Math.round(analysisResult.overview.durationSec)
+            : null),
+        generationTaskId: remote.generationTaskId,
+        qcReport,
+      });
+    }
+
+    const [updated] = await this.database.db
+      .update(studio.studioCloneRuns)
+      .set({
+        title,
+        runStatus: remote.runStatus,
+        stage: remote.stage,
+        analysisResult,
+        productImages: remote.productImages.length
+          ? remote.productImages
+          : row.productImages,
+        errorMessage: remote.errorMessage,
+        generationStatus: remote.generationStatus,
+        generationTaskId: remote.generationTaskId,
+        generationModel: remote.generationModel || row.generationModel,
+        generationRatio: remote.generationRatio || row.generationRatio,
+        generationResolution:
+          remote.generationDefinition || row.generationResolution,
+        generationDurationSec:
+          remote.generationDurationSec ?? row.generationDurationSec,
+        outputVideoUrl: remote.outputVideoUrl,
+        generationErrorMessage: remote.generationErrorMessage,
+        qcReport,
+        videoId,
+        updatedAt: new Date(),
+      })
+      .where(eq(studio.studioCloneRuns.id, row.id))
+      .returning();
+
+    return updated!;
+  }
+
+  private async deliverToVideoLibrary(params: {
+    row: typeof studio.studioCloneRuns.$inferSelect;
+    title: string;
+    analysisResult: StudioCloneRun['analysisResult'];
+    outputVideoUrl: string;
+    durationSec: number | null;
+    generationTaskId: string | null;
+    qcReport: NonNullable<StudioCloneRun['qcReport']>;
+  }): Promise<string> {
+    const db = this.database.db;
+    const providerTaskKey =
+      params.generationTaskId || `clone:${params.row.remoteTaskId}`;
+    const { script, segments } = buildSegmentsFromClone(params.analysisResult);
+
+    return db.transaction(async (tx) => {
+      if (params.row.videoId) {
+        const [existingRev] = await tx
+          .select({ id: studio.studioVideoRevisions.id })
+          .from(studio.studioVideoRevisions)
+          .where(
+            and(
+              eq(studio.studioVideoRevisions.videoId, params.row.videoId),
+              eq(studio.studioVideoRevisions.providerTaskId, providerTaskKey),
+            ),
+          )
+          .limit(1);
+        if (existingRev) return params.row.videoId;
+
+        const [latestRev] = await tx
+          .select({
+            id: studio.studioVideoRevisions.id,
+            version: studio.studioVideoRevisions.version,
+          })
+          .from(studio.studioVideoRevisions)
+          .where(eq(studio.studioVideoRevisions.videoId, params.row.videoId))
+          .orderBy(desc(studio.studioVideoRevisions.version))
+          .limit(1);
+
+        const nextVersion = (latestRev?.version ?? 0) + 1;
+        const [newRev] = await tx
+          .insert(studio.studioVideoRevisions)
+          .values({
+            videoId: params.row.videoId,
+            parentId: latestRev?.id ?? null,
+            version: nextVersion,
+            mediaUrl: params.outputVideoUrl,
+            durationSec: params.durationSec,
+            script,
+            segments,
+            providerTaskId: providerTaskKey,
+            renderStatus: 'ready',
+            createdBy: params.row.createdBy,
+          })
+          .returning();
+
+        await tx
+          .update(studio.studioVideos)
+          .set({
+            title: params.title,
+            productionState: 'ready',
+            qcReport: params.qcReport,
+            currentRevisionId: newRev!.id,
+            updatedAt: new Date(),
+          })
+          .where(eq(studio.studioVideos.id, params.row.videoId));
+
+        return params.row.videoId;
+      }
+
+      const [video] = await tx
+        .insert(studio.studioVideos)
+        .values({
+          product: params.row.product,
+          origin: 'clone',
+          angle: 'flash',
+          title: params.title,
+          editorialStatus: 'unprocessed',
+          productionState: 'ready',
+          selectionReason: `MagicLight 爆款视频复刻（${params.row.generationModel || 'Seedance'} · ${params.row.generationRatio || '9:16'}）`,
+          sources: [
+            {
+              title: '爆款原视频参考',
+              url: params.row.sourceVideoUrl,
+              publisher: 'MagicLight',
+              publishedAt: null,
+              excerpt: '',
+            },
+          ],
+          qcReport: params.qcReport,
+        })
+        .returning();
+
+      const [rev] = await tx
+        .insert(studio.studioVideoRevisions)
+        .values({
+          videoId: video!.id,
+          version: 1,
+          mediaUrl: params.outputVideoUrl,
+          durationSec: params.durationSec,
+          script,
+          segments,
+          providerTaskId: providerTaskKey,
+          renderStatus: 'ready',
+          createdBy: params.row.createdBy,
+        })
+        .returning();
+
+      await tx
+        .update(studio.studioVideos)
+        .set({ currentRevisionId: rev!.id })
+        .where(eq(studio.studioVideos.id, video!.id));
+
+      return video!.id;
+    });
+  }
+}

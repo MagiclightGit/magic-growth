@@ -24,6 +24,7 @@ const Competitors = lazy(
   () => import('@/features/competitors/competitor-research-page'),
 );
 const StudioVideos = lazy(() => import('@/features/studio/videos-page'));
+const StudioClones = lazy(() => import('@/features/studio/clones-page'));
 const StudioIdeas = lazy(() => import('@/features/studio/ideas-page'));
 const StudioTemplates = lazy(() => import('@/features/studio/templates-page'));
 const StudioRules = lazy(() => import('@/features/studio/rules-page'));
@@ -50,6 +51,7 @@ const router = createBrowserRouter([
       { path: 'candidates', element: <Candidates /> },
       { path: 'competitors', element: <Competitors /> },
       { path: 'studio/videos', element: <StudioVideos /> },
+      { path: 'studio/clones', element: <StudioClones /> },
       { path: 'studio/ideas', element: <StudioIdeas /> },
       { path: 'studio/templates', element: <StudioTemplates /> },
       { path: 'studio/rules', element: <StudioRules /> },

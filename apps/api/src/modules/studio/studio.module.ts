@@ -1,4 +1,6 @@
 import { Module } from '@nestjs/common';
+import { MagicLightService } from './magiclight.service.js';
+import { StudioCloneService } from './studio-clone.service.js';
 import { StudioController } from './studio.controller.js';
 import { StudioIdeasService } from './studio-ideas.service.js';
 import { StudioRulesService } from './studio-rules.service.js';
@@ -8,6 +10,8 @@ import { StudioVideosService } from './studio-videos.service.js';
 @Module({
   controllers: [StudioController],
   providers: [
+    MagicLightService,
+    StudioCloneService,
     StudioRulesService,
     StudioTemplatesService,
     StudioIdeasService,

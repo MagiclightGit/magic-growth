@@ -102,7 +102,7 @@ export class StudioVideosService {
     const providerConfig = providerConfigFromEnv();
     const since = new Date(Date.now() - 24 * 3600 * 1000);
 
-    const [videoCounts, jobCounts, budgetCounts, latestRule] =
+    const [videoCounts, jobCounts, budgetCounts, latestRule, magicLightConn] =
       await Promise.all([
         this.database.db
           .select({
@@ -159,17 +159,25 @@ export class StudioVideosService {
           )
           .orderBy(desc(studio.studioRuleVersions.version))
           .limit(1),
+        this.database.db
+          .select({ status: studio.studioMagiclightConnections.status })
+          .from(studio.studioMagiclightConnections)
+          .where(eq(studio.studioMagiclightConnections.id, 'default'))
+          .limit(1),
       ]);
 
     const rule = latestRule[0];
+    const magicLightConnected = magicLightConn[0]?.status === 'connected';
     const nextScheduleLabel = rule
       ? `每日 ${String(rule.dailyHour).padStart(2, '0')}:${String(rule.dailyMinute).padStart(2, '0')} (${rule.timezone}) · Top${rule.dailyTopN}${rule.burstEnabled ? ` · 每 ${rule.burstIntervalHours}h 飙升追加` : ''}`
       : '尚未保存热度规则（默认美东 09:00 Top5，请先预览并确认规则）';
 
     return {
       product: product ?? null,
-      providerConfigured: isVideoProviderConfigured(providerConfig),
-      storageConfigured: isMediaStorageConfigured(providerConfig),
+      providerConfigured:
+        isVideoProviderConfigured(providerConfig) || magicLightConnected,
+      storageConfigured:
+        isMediaStorageConfigured(providerConfig) || magicLightConnected,
       inFlightJobs: jobCounts[0]?.inFlight ?? 0,
       failedJobs: jobCounts[0]?.failed ?? 0,
       unprocessedVideos: videoCounts[0]?.unprocessed ?? 0,

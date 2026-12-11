@@ -2,6 +2,7 @@ import { reconcileOutreach } from './workflows/outreach.js';
 import { reconcileCreatorDiscovery } from './workflows/creator-discovery.js';
 import { reconcileContactVerification } from './workflows/contact-verification.js';
 import { reconcileStudioJobs } from './workflows/studio.js';
+import { reconcileStudioCloneRuns } from './workflows/studio-clone.js';
 import {
   executeCollection,
   failCollection,
@@ -470,21 +471,25 @@ pollContactVerification();
 let studioTick: Promise<void> | undefined;
 function pollStudio() {
   if (studioTick) return;
-  studioTick = reconcileStudioJobs(
-    db,
-    {
-      apiKey: env.OPENAI_API_KEY,
-      baseURL: env.OPENAI_BASE_URL || undefined,
-      model: env.RESEARCH_MODEL,
-    },
-    {
-      baseUrl: env.VIDEO_PROVIDER_BASE_URL || undefined,
-      apiKey: env.VIDEO_PROVIDER_API_KEY || undefined,
-      webhookSecret: env.VIDEO_PROVIDER_WEBHOOK_SECRET || undefined,
-      mediaStorageBaseUrl: env.MEDIA_STORAGE_BASE_URL || undefined,
-      mediaStorageApiKey: env.MEDIA_STORAGE_API_KEY || undefined,
-    },
-  )
+  studioTick = Promise.all([
+    reconcileStudioJobs(
+      db,
+      {
+        apiKey: env.OPENAI_API_KEY,
+        baseURL: env.OPENAI_BASE_URL || undefined,
+        model: env.RESEARCH_MODEL,
+      },
+      {
+        baseUrl: env.VIDEO_PROVIDER_BASE_URL || undefined,
+        apiKey: env.VIDEO_PROVIDER_API_KEY || undefined,
+        webhookSecret: env.VIDEO_PROVIDER_WEBHOOK_SECRET || undefined,
+        mediaStorageBaseUrl: env.MEDIA_STORAGE_BASE_URL || undefined,
+        mediaStorageApiKey: env.MEDIA_STORAGE_API_KEY || undefined,
+      },
+    ),
+    reconcileStudioCloneRuns(db, env.BETTER_AUTH_SECRET),
+  ])
+    .then(() => undefined)
     .catch((error: unknown) =>
       console.error(
         'Studio reconciliation failed:',

@@ -57,6 +57,7 @@ const editorialTabs: { value: string; label: string }[] = [
 
 const originFilters: { value: string; label: string }[] = [
   { value: 'all', label: '全部来源' },
+  { value: 'clone', label: '爆款复刻' },
   { value: 'daily_top5', label: '综合 Top5' },
   { value: 'burst', label: '飙升热点' },
   { value: 'idea', label: '灵感库发起' },
@@ -188,6 +189,17 @@ export default function StudioVideosPage() {
                   {summary.data!.failedJobs} 失败
                 </Badge>
               )}
+            </Button>
+            <Button variant="outline" size="sm" asChild>
+              <Link
+                to={
+                  product
+                    ? `/studio/clones?product=${product}`
+                    : '/studio/clones'
+                }
+              >
+                爆款复刻
+              </Link>
             </Button>
             <Button variant="outline" size="sm" asChild>
               <Link

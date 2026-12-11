@@ -73,3 +73,8 @@ export {
   decryptMailboxCredentials,
   type GmailMailboxCredentials,
 } from './mailbox-crypto.js';
+export {
+  encryptMagicLightCredentials,
+  decryptMagicLightCredentials,
+  type MagicLightCredentials,
+} from './magiclight-crypto.js';

@@ -26,6 +26,7 @@ export const studioOriginLabels = {
   daily_top5: '综合 Top5',
   burst: '飙升热点',
   idea: '灵感库发起',
+  clone: '爆款复刻',
   revision: '修改再生成',
 } as const;
 export type StudioOrigin = keyof typeof studioOriginLabels;
@@ -33,6 +34,7 @@ export const studioOriginSchema = z.enum([
   'daily_top5',
   'burst',
   'idea',
+  'clone',
   'revision',
 ]);
 
