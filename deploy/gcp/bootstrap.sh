@@ -23,13 +23,32 @@ if ! grep -q "UUID=$data_uuid " /etc/fstab; then
   echo "UUID=$data_uuid /srv/guangmo ext4 defaults 0 2" >> /etc/fstab
 fi
 mountpoint -q /srv/guangmo || mount /srv/guangmo
+mkdir -p /srv/guangmo/docker /srv/guangmo/containerd /etc/docker /etc/containerd
+if [[ ! -f /etc/docker/daemon.json ]]; then
+  cat > /etc/docker/daemon.json <<'EOF'
+{
+  "data-root": "/srv/guangmo/docker"
+}
+EOF
+fi
+if [[ -f /etc/containerd/config.toml ]]; then
+  if grep -q '^root =' /etc/containerd/config.toml; then
+    sed -i 's|^root =.*|root = "/srv/guangmo/containerd"|' /etc/containerd/config.toml
+  else
+    sed -i 's|^#root =.*|root = "/srv/guangmo/containerd"|' /etc/containerd/config.toml
+  fi
+fi
 # Refuse to start containers if the persistent disk cannot be mounted.
-mkdir -p /etc/systemd/system/docker.service.d
+mkdir -p /etc/systemd/system/docker.service.d /etc/systemd/system/containerd.service.d
 cat > /etc/systemd/system/docker.service.d/guangmo-data.conf <<'EOF'
 [Unit]
 RequiresMountsFor=/srv/guangmo
 EOF
+cat > /etc/systemd/system/containerd.service.d/guangmo-data.conf <<'EOF'
+[Unit]
+RequiresMountsFor=/srv/guangmo
+EOF
 systemctl daemon-reload
-systemctl enable --now docker
+systemctl enable --now containerd docker
 chmod 700 /opt/guangmo
 touch /opt/guangmo/bootstrap-complete

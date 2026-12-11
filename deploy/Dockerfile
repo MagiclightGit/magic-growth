@@ -24,7 +24,9 @@ RUN test -f /out/api/dist/main.js \
 FROM node:24-bookworm-slim AS api
 ENV NODE_ENV=production
 WORKDIR /app
-COPY --from=build --chown=node:node /out/api .
+COPY --from=build --chown=node:node /out/api/node_modules ./node_modules
+COPY --from=build --chown=node:node /out/api/package.json ./package.json
+COPY --from=build --chown=node:node /out/api/dist ./dist
 USER node
 EXPOSE 3001
 CMD ["node", "dist/main.js"]
@@ -32,7 +34,9 @@ CMD ["node", "dist/main.js"]
 FROM node:24-bookworm-slim AS worker
 ENV NODE_ENV=production
 WORKDIR /app
-COPY --from=build --chown=node:node /out/worker .
+COPY --from=build --chown=node:node /out/worker/node_modules ./node_modules
+COPY --from=build --chown=node:node /out/worker/package.json ./package.json
+COPY --from=build --chown=node:node /out/worker/dist ./dist
 USER node
 CMD ["node", "dist/main.js"]
 

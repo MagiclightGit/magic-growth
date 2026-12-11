@@ -45,9 +45,34 @@ verify_health() {
   return 1
 }
 
+prune_old_images() {
+  local keep_current=$1
+  local keep_prev=${2:-}
+  local image_prefix
+  image_prefix=$(sed -n 's/^IMAGE_PREFIX=//p' /opt/guangmo/.env | tail -n 1)
+  docker container prune -f >/dev/null 2>&1 || true
+  if [[ -n "$image_prefix" ]]; then
+    while IFS= read -r ref; do
+      [[ -z "$ref" ]] && continue
+      local tag=${ref##*:}
+      if [[ "$tag" == "$keep_current" || ( -n "$keep_prev" && "$tag" == "$keep_prev" ) ]]; then
+        continue
+      fi
+      docker image rm "$ref" >/dev/null 2>&1 || true
+    done < <(docker images --format '{{.Repository}}:{{.Tag}}' | grep -E "^${image_prefix}/(api|worker|web):" || true)
+  fi
+  docker image prune -f >/dev/null 2>&1 || true
+}
+
+# Reclaim stopped containers and dangling layers before pulling the new release.
+docker container prune -f >/dev/null 2>&1 || true
+docker image prune -f >/dev/null 2>&1 || true
+
 set_release "$release"
 if /opt/guangmo/release.sh && verify_health; then
   echo "[auto-release] Release $release is healthy at https://${site_host}"
+  echo "[auto-release] Pruning old images (keeping $release and ${prev_release:-none})"
+  prune_old_images "$release" "$prev_release"
   exit 0
 fi
 
