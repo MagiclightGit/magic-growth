@@ -1,5 +1,9 @@
 import { and, asc, eq, isNull, like, sql } from 'drizzle-orm';
-import { youtubeEmailTarget, type CreatorEngagement } from '@guangmo/contracts';
+import {
+  inferCreatorType,
+  youtubeEmailTarget,
+  type CreatorEngagement,
+} from '@guangmo/contracts';
 import {
   collectYouTubeCreatorsUntilTarget,
   discoverYouTubeContacts,
@@ -281,9 +285,14 @@ export async function reconcileCreatorDiscovery(db: Database) {
 
         const creatorIds: string[] = [];
         let added = 0;
-        for (const { name, source, contact: best } of collected.creators.sort(
-          (first, second) =>
-            first.source.channelId.localeCompare(second.source.channelId),
+        for (const {
+          name,
+          source,
+          country,
+          creatorType,
+          contact: best,
+        } of collected.creators.sort((first, second) =>
+          first.source.channelId.localeCompare(second.source.channelId),
         )) {
           const contact: CreatorEngagement['contact'] = best
             ? {
@@ -292,6 +301,14 @@ export async function reconcileCreatorDiscovery(db: Database) {
                 kind: '未知',
               }
             : null;
+          const resolvedCountry = country ?? source.country ?? null;
+          const resolvedType =
+            creatorType ??
+            inferCreatorType({
+              name,
+              videoTitle: source.videoTitle,
+              keyword: source.keyword,
+            });
           const link = 'https://www.youtube.com/channel/' + source.channelId;
           const [created] = await work
             .insert(creators)
@@ -302,6 +319,8 @@ export async function reconcileCreatorDiscovery(db: Database) {
               normalizedLink: link,
               name,
               email: contact?.email ?? '',
+              country: resolvedCountry,
+              creatorType: resolvedType,
               youtubeSource: source,
               engagement: contact
                 ? { revision: 1, contact, draft: null, cooperation: null }

@@ -295,6 +295,13 @@
       "when": 1796893971508,
       "tag": "0041_zippy_power_pack",
       "breakpoints": true
+    },
+    {
+      "idx": 42,
+      "version": "7",
+      "when": 1797334401062,
+      "tag": "0042_premium_invisible_woman",
+      "breakpoints": true
     }
   ]
 }

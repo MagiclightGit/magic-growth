@@ -42,6 +42,22 @@ describe('creator CSV parsing', () => {
     ]);
   });
 
+  it('accepts optional country and creator_type columns', () => {
+    const rows = readCreatorCsv(
+      [
+        'link,name,email,country,creator_type',
+        'https://example.com/ink,Ink Artist,ink@example.com,us,纹身师',
+        'https://example.com/bad,Bad Country,bad@example.com,USA,纹身师',
+      ].join('\n'),
+    );
+    expect(rows[0]?.result.status).toBe('valid');
+    expect(rows[0]?.input).toMatchObject({
+      country: 'US',
+      creatorType: '纹身师',
+    });
+    expect(rows[1]?.result.status).toBe('failed');
+  });
+
   it('rejects duplicate, unknown or missing headers', () => {
     for (const csv of [
       'link,link\n1,2',

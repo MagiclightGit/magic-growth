@@ -18,9 +18,11 @@ import {
 import type { Response } from 'express';
 import { fromNodeHeaders } from 'better-auth/node';
 import {
+  creatorBulkProfileUpdateInput,
   creatorCsv,
   creatorEngagementInput,
   creatorOutreachStatus,
+  creatorProfileUpdateInput,
   discoveryBriefInput,
   discoveryRuleInput,
   discoveryRuleUpdate,
@@ -232,6 +234,26 @@ class OutreachController {
     return this.creators.summary(await this.require(raw));
   }
 
+  @Get(':product/creators/ready-ids')
+  @Roles('admin', 'operator')
+  async readyCreatorIds(
+    @Param('product') raw: string,
+    @Query() query: unknown,
+  ) {
+    const product = await this.require(raw, true);
+    return this.creators.readyIds(
+      product,
+      parse(
+        z.object({
+          q: z.string().trim().max(160).optional(),
+          country: z.string().trim().max(20).optional(),
+          creatorType: z.string().trim().max(40).optional(),
+        }),
+        query,
+      ),
+    );
+  }
+
   @Get(':product/creators') async list(
     @Param('product') raw: string,
     @Query() query: unknown,
@@ -245,6 +267,8 @@ class OutreachController {
           q: z.string().trim().max(160).optional(),
           contact: z.enum(['available', 'missing']).optional(),
           outreachStatus: creatorOutreachStatus.optional(),
+          country: z.string().trim().max(20).optional(),
+          creatorType: z.string().trim().max(40).optional(),
         }),
         query,
       ),
@@ -453,6 +477,40 @@ class OutreachController {
     return this.creators.enrichMissingEmails(product, options);
   }
 
+  @Post(':product/creators/enrich-profiles')
+  @Roles('admin', 'operator')
+  async enrichProfiles(@Param('product') raw: string) {
+    return this.creators.enrichProfiles(await this.require(raw, true));
+  }
+
+  @Post(':product/creators/bulk-profile')
+  @Roles('admin', 'operator')
+  async bulkUpdateProfile(
+    @Param('product') raw: string,
+    @Req() req: AuthRequest,
+    @Body() body: unknown,
+  ) {
+    return this.creators.bulkUpdateProfile(
+      await this.require(raw, true),
+      req.member.id,
+      parse(creatorBulkProfileUpdateInput, body),
+    );
+  }
+
+  @Patch(':product/creators/:id/profile')
+  @Roles('admin', 'operator')
+  async updateProfile(
+    @Param('product') raw: string,
+    @Param('id') id: string,
+    @Body() body: unknown,
+  ) {
+    return this.creators.updateProfile(
+      await this.require(raw, true),
+      parse(z.uuid(), id),
+      parse(creatorProfileUpdateInput, body),
+    );
+  }
+
   @Get(':product/creators/:id/public-contacts')
   @Roles('admin', 'operator')
   async publicContacts(@Param('product') raw: string, @Param('id') id: string) {
@@ -522,6 +580,8 @@ class OutreachController {
         link: `https://www.youtube.com/channel/${candidate.source.channelId}`,
         name: candidate.name,
         email: candidate.contact?.email ?? '',
+        country: candidate.country ?? candidate.source.country ?? undefined,
+        creatorType: candidate.creatorType ?? undefined,
       },
       candidate.source,
       candidate.contact?.source,

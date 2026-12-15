@@ -8,7 +8,10 @@ import {
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   OUTREACH_SEND_WINDOWS,
+  creatorCountryOptions,
   creatorEngagementInput,
+  creatorTypePresets,
+  formatCountryLabel,
   type Creator,
   type CreatorEngagement,
   type MagicTattooTemplateId,
@@ -109,6 +112,7 @@ export function CreatorDetail({
 
   const invalidateLists = () => {
     void client.invalidateQueries({ queryKey: ['outreach-creators'] });
+    void client.invalidateQueries({ queryKey: ['outreach-ready-ids'] });
     void client.invalidateQueries({
       queryKey: ['outreach-creator-summary', base],
     });
@@ -118,6 +122,36 @@ export function CreatorDetail({
       queryKey: ['outreach-inbox-detail', base],
     });
   };
+
+  const updateProfile = useMutation({
+    mutationFn: (payload: {
+      country?: string | null;
+      creatorType?: string | null;
+    }) =>
+      api<{ id: string; country: string | null; creatorType: string | null }>(
+        `${base}/creators/${encodeURIComponent(id)}/profile`,
+        {
+          method: 'PATCH',
+          body: JSON.stringify(payload),
+        },
+      ),
+    onSuccess: (saved) => {
+      client.setQueryData<Detail>(
+        ['outreach-detail', base, id],
+        (current) =>
+          current && {
+            ...current,
+            creator: {
+              ...current.creator,
+              country: saved.country,
+              creatorType: saved.creatorType,
+            },
+          },
+      );
+      setNotice('创作者国家/类型标签已更新。');
+      invalidateLists();
+    },
+  });
 
   const updateEngagementCache = (
     engagement: CreatorEngagement,
@@ -218,6 +252,83 @@ export function CreatorDetail({
                 >
                   查看导入批次
                 </button>
+              )}
+            </div>
+          )}
+          {creator && (
+            <div className="flex flex-wrap items-center gap-2 pt-0.5 text-xs">
+              {canEdit ? (
+                <>
+                  <label className="inline-flex items-center gap-1 text-muted-foreground">
+                    <span>国家</span>
+                    <select
+                      aria-label="创作者国家"
+                      value={creator.country ?? ''}
+                      disabled={updateProfile.isPending}
+                      onChange={(event) =>
+                        updateProfile.mutate({
+                          country: event.target.value || null,
+                        })
+                      }
+                      className="h-7 rounded-md border border-input bg-card px-1.5 text-xs text-foreground"
+                    >
+                      <option value="">未填写</option>
+                      {creator.country &&
+                        !creatorCountryOptions.some(
+                          (item) => item.code === creator.country,
+                        ) && (
+                          <option value={creator.country}>
+                            {formatCountryLabel(creator.country)}
+                          </option>
+                        )}
+                      {creatorCountryOptions.map((item) => (
+                        <option key={item.code} value={item.code}>
+                          {item.label} ({item.code})
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                  <label className="inline-flex items-center gap-1 text-muted-foreground">
+                    <span>类型</span>
+                    <select
+                      aria-label="创作者类型"
+                      value={creator.creatorType ?? ''}
+                      disabled={updateProfile.isPending}
+                      onChange={(event) =>
+                        updateProfile.mutate({
+                          creatorType: event.target.value || null,
+                        })
+                      }
+                      className="h-7 rounded-md border border-input bg-card px-1.5 text-xs text-foreground"
+                    >
+                      <option value="">未分类</option>
+                      {creator.creatorType &&
+                        !creatorTypePresets.includes(
+                          creator.creatorType as (typeof creatorTypePresets)[number],
+                        ) && (
+                          <option value={creator.creatorType}>
+                            {creator.creatorType}
+                          </option>
+                        )}
+                      {creatorTypePresets.map((preset) => (
+                        <option key={preset} value={preset}>
+                          {preset}
+                        </option>
+                      ))}
+                    </select>
+                  </label>
+                </>
+              ) : (
+                <>
+                  {creator.country && (
+                    <Badge variant="neutral">
+                      {formatCountryLabel(creator.country)}
+                    </Badge>
+                  )}
+                  {creator.creatorType && (
+                    <Badge variant="info">{creator.creatorType}</Badge>
+                  )}
+                </>
               )}
             </div>
           )}

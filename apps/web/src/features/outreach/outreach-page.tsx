@@ -8,13 +8,18 @@ import {
 } from '@tanstack/react-query';
 import {
   canWrite,
+  creatorCountryOptions,
   creatorInput,
   creatorOutreachStatus,
+  creatorTypePresets,
+  formatCountryLabel,
   type Creator,
   type CreatorEnrichEmailsResult,
+  type CreatorEnrichProfilesResult,
   type CreatorOutreachState,
   type CreatorOutreachStatus,
   type CreatorPoolSummary,
+  type CreatorReadyIdsResult,
   type CsvBatch,
   type CsvRow,
   type OutreachBatchSendResult,
@@ -87,6 +92,8 @@ export default function OutreachPage() {
       ? viewParam
       : 'creators';
   const query = (params.get('q') ?? '').slice(0, 160);
+  const countryFilter = (params.get('country') ?? '').slice(0, 20);
+  const creatorTypeFilter = (params.get('creatorType') ?? '').slice(0, 40);
   const contactParam = params.get('contact');
   const contactTab: 'available' | 'missing' =
     contactParam === 'missing' ? 'missing' : 'available';
@@ -99,11 +106,19 @@ export default function OutreachPage() {
       : '';
   const showingSent = outreachStatus === 'sent';
   const [form, setForm] = useState<
-    'link' | 'csv' | 'youtube' | 'templates' | 'batch-send' | null
+    | 'link'
+    | 'csv'
+    | 'youtube'
+    | 'templates'
+    | 'batch-send'
+    | 'bulk-profile'
+    | null
   >(null);
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [batchResult, setBatchResult] =
     useState<OutreachBatchSendResult | null>(null);
+  const [bulkCountry, setBulkCountry] = useState('');
+  const [bulkCreatorType, setBulkCreatorType] = useState('');
   const supportsTemplates = product.toLowerCase() === 'magictattoo';
   const base = `/outreach/${product}`;
   const summary = useQuery({
@@ -113,19 +128,52 @@ export default function OutreachPage() {
     refetchInterval: 15000,
   });
   const list = useInfiniteQuery({
-    queryKey: ['outreach-creators', product, query, contactTab, outreachStatus],
+    queryKey: [
+      'outreach-creators',
+      product,
+      query,
+      contactTab,
+      outreachStatus,
+      countryFilter,
+      creatorTypeFilter,
+    ],
     queryFn: ({ pageParam }) => {
       const search = new URLSearchParams();
       if (pageParam) search.set('before', pageParam);
       if (query) search.set('q', query);
       if (!showingSent) search.set('contact', contactTab);
       if (outreachStatus) search.set('outreachStatus', outreachStatus);
+      if (countryFilter) search.set('country', countryFilter);
+      if (creatorTypeFilter) search.set('creatorType', creatorTypeFilter);
       return api<Creator[]>(`${base}/creators?${search}`);
     },
     initialPageParam: '',
     getNextPageParam: (page) =>
       page.length === 50 ? page.at(-1)?.id : undefined,
     enabled: !!product && view === 'creators',
+    refetchInterval: 15000,
+  });
+  const readyIdsQuery = useQuery({
+    queryKey: [
+      'outreach-ready-ids',
+      product,
+      query,
+      countryFilter,
+      creatorTypeFilter,
+    ],
+    queryFn: () => {
+      const search = new URLSearchParams();
+      if (query) search.set('q', query);
+      if (countryFilter) search.set('country', countryFilter);
+      if (creatorTypeFilter) search.set('creatorType', creatorTypeFilter);
+      return api<CreatorReadyIdsResult>(`${base}/creators/ready-ids?${search}`);
+    },
+    enabled:
+      !!product &&
+      writable &&
+      view === 'creators' &&
+      contactTab === 'available' &&
+      !showingSent,
     refetchInterval: 15000,
   });
   const mailbox = useQuery({
@@ -210,8 +258,29 @@ export default function OutreachPage() {
     setParams(next);
     setSelectedIds([]);
   }
+  function changeProfileFilter(key: 'country' | 'creatorType', value: string) {
+    const next = new URLSearchParams(params);
+    if (value) next.set(key, value);
+    else next.delete(key);
+    setParams(next);
+    setSelectedIds([]);
+    if (form === 'batch-send') setForm(null);
+  }
+  function resetFilters() {
+    const next = new URLSearchParams(params);
+    next.delete('q');
+    next.delete('country');
+    next.delete('creatorType');
+    next.delete('outreachStatus');
+    setParams(next);
+    setSelectedIds([]);
+    if (form === 'batch-send') setForm(null);
+  }
   const refresh = () => {
     void client.invalidateQueries({ queryKey: ['outreach-creators', product] });
+    void client.invalidateQueries({
+      queryKey: ['outreach-ready-ids', product],
+    });
     void client.invalidateQueries({
       queryKey: ['outreach-creator-summary', base],
     });
@@ -225,17 +294,73 @@ export default function OutreachPage() {
       }),
     onSuccess: () => refresh(),
   });
+  const enrichProfiles = useMutation({
+    mutationFn: () =>
+      post<CreatorEnrichProfilesResult>(`${base}/creators/enrich-profiles`, {}),
+    onSuccess: () => refresh(),
+  });
+  const bulkProfile = useMutation({
+    mutationFn: (payload: {
+      creatorIds: string[];
+      country?: string | null;
+      creatorType?: string | null;
+    }) => post<{ updated: number }>(`${base}/creators/bulk-profile`, payload),
+    onSuccess: () => {
+      setBulkCountry('');
+      setBulkCreatorType('');
+      setForm(null);
+      refresh();
+    },
+  });
   const rows = list.data?.pages.flat() ?? [];
   const unsentRowIds = rows
     .filter((row) => !row.unsubscribed && canStartOutreach(row.outreachState))
     .map((row) => row.id);
-  const selectedUnsentIds = selectedIds.filter((id) =>
-    unsentRowIds.includes(id),
+  const allReadyIds = readyIdsQuery.data?.ids ?? unsentRowIds;
+  const readySet = new Set([...unsentRowIds, ...allReadyIds]);
+  const selectedUnsentIds = selectedIds.filter((id) => readySet.has(id));
+  const selectedAnyIds = selectedIds.filter(
+    (id) => rows.some((row) => row.id === id) || readySet.has(id),
   );
   const allUnsentSelected =
-    unsentRowIds.length > 0 && selectedUnsentIds.length === unsentRowIds.length;
+    unsentRowIds.length > 0 &&
+    unsentRowIds.every((id) => selectedUnsentIds.includes(id));
   const showBatchSelection =
     writable && contactTab === 'available' && !showingSent;
+  const hasActiveFilters = Boolean(
+    query || countryFilter || creatorTypeFilter || outreachStatus,
+  );
+  const activeFilterChips = [
+    countryFilter
+      ? `国家：${countryFilter === '__empty__' ? '未填国家' : formatCountryLabel(countryFilter)}`
+      : null,
+    creatorTypeFilter
+      ? `类型：${creatorTypeFilter === '__empty__' ? '未分类' : creatorTypeFilter}`
+      : null,
+    query ? `关键词：${query}` : null,
+  ].filter((item): item is string => Boolean(item));
+  const countryOptions = [
+    ...(summary.data?.countries ?? []),
+    ...creatorCountryOptions
+      .filter(
+        (preset) =>
+          !(summary.data?.countries ?? []).some(
+            (existing) => existing.code === preset.code,
+          ),
+      )
+      .map((preset) => ({ code: preset.code, count: 0 })),
+  ];
+  const creatorTypeOptions = [
+    ...(summary.data?.creatorTypes ?? []),
+    ...creatorTypePresets
+      .filter(
+        (preset) =>
+          !(summary.data?.creatorTypes ?? []).some(
+            (existing) => existing.type === preset,
+          ),
+      )
+      .map((preset) => ({ type: preset, count: 0 })),
+  ];
 
   return (
     <div className="min-w-0 space-y-3">
@@ -390,6 +515,19 @@ export default function OutreachPage() {
                   )}
                   {writable ? (
                     <>
+                      {summary.data &&
+                        (summary.data.missingCountry > 0 ||
+                          summary.data.missingType > 0) && (
+                          <Button
+                            variant="outline"
+                            disabled={enrichProfiles.isPending}
+                            onClick={() => enrichProfiles.mutate()}
+                          >
+                            {enrichProfiles.isPending
+                              ? '正在补全国家/类型…'
+                              : '补全国家/类型'}
+                          </Button>
+                        )}
                       {contactTab === 'missing' && (
                         <Button
                           variant="default"
@@ -445,7 +583,13 @@ export default function OutreachPage() {
                 </div>
                 <search className="mt-2">
                   <form
-                    key={JSON.stringify([query, contactTab, outreachStatus])}
+                    key={JSON.stringify([
+                      query,
+                      contactTab,
+                      outreachStatus,
+                      countryFilter,
+                      creatorTypeFilter,
+                    ])}
                     aria-label="筛选创作者"
                     className="flex flex-wrap items-end gap-2"
                     onSubmit={(event) => {
@@ -456,9 +600,10 @@ export default function OutreachPage() {
                       if (qVal) next.set('q', qVal);
                       else next.delete('q');
                       setParams(next);
+                      setSelectedIds([]);
                     }}
                   >
-                    <label className="min-w-0 grow space-y-1 text-xs">
+                    <label className="min-w-44 grow space-y-1 text-xs">
                       <span>名称、邮箱、链接或发现关键词</span>
                       <Input
                         type="search"
@@ -467,6 +612,54 @@ export default function OutreachPage() {
                         defaultValue={query}
                       />
                     </label>
+                    <div className="space-y-1 text-xs">
+                      <label htmlFor="country-filter">国家/地区</label>
+                      <select
+                        id="country-filter"
+                        value={countryFilter}
+                        onChange={(event) =>
+                          changeProfileFilter('country', event.target.value)
+                        }
+                        className="block h-8 rounded-md border border-input bg-card px-2 text-xs"
+                      >
+                        <option value="">全部国家</option>
+                        {countryOptions.map((item) => (
+                          <option key={item.code} value={item.code}>
+                            {formatCountryLabel(item.code)}
+                            {item.count > 0 ? ` (${item.count})` : ''}
+                          </option>
+                        ))}
+                        <option value="__empty__">
+                          未填国家
+                          {summary.data
+                            ? ` (${summary.data.missingCountry})`
+                            : ''}
+                        </option>
+                      </select>
+                    </div>
+                    <div className="space-y-1 text-xs">
+                      <label htmlFor="creator-type-filter">博主类型</label>
+                      <select
+                        id="creator-type-filter"
+                        value={creatorTypeFilter}
+                        onChange={(event) =>
+                          changeProfileFilter('creatorType', event.target.value)
+                        }
+                        className="block h-8 rounded-md border border-input bg-card px-2 text-xs"
+                      >
+                        <option value="">全部类型</option>
+                        {creatorTypeOptions.map((item) => (
+                          <option key={item.type} value={item.type}>
+                            {item.type}
+                            {item.count > 0 ? ` (${item.count})` : ''}
+                          </option>
+                        ))}
+                        <option value="__empty__">
+                          未分类
+                          {summary.data ? ` (${summary.data.missingType})` : ''}
+                        </option>
+                      </select>
+                    </div>
                     {contactTab === 'available' && (
                       <div className="space-y-1 text-xs">
                         <label htmlFor="outreach-status-filter">发信状态</label>
@@ -478,7 +671,7 @@ export default function OutreachPage() {
                               event.target.value as '' | CreatorOutreachStatus,
                             )
                           }
-                          className="block h-8 rounded-md border border-input bg-card px-2 text-sm"
+                          className="block h-8 rounded-md border border-input bg-card px-2 text-xs"
                         >
                           <option value="">
                             全部有邮箱
@@ -507,24 +700,62 @@ export default function OutreachPage() {
                     <Button type="submit" variant="outline">
                       筛选
                     </Button>
+                    {hasActiveFilters && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="sm"
+                        onClick={resetFilters}
+                      >
+                        重置筛选
+                      </Button>
+                    )}
                   </form>
                 </search>
                 {writable &&
                   contactTab === 'available' &&
-                  unsentRowIds.length > 0 && (
+                  !showingSent &&
+                  (unsentRowIds.length > 0 ||
+                    (readyIdsQuery.data?.total ?? 0) > 0) && (
                     <div className="mt-2 flex flex-wrap items-center gap-2 border-t pt-2 text-xs">
-                      <Button
-                        type="button"
-                        size="sm"
-                        variant="outline"
-                        onClick={() =>
-                          setSelectedIds(allUnsentSelected ? [] : unsentRowIds)
-                        }
-                      >
-                        {allUnsentSelected
-                          ? '取消全选'
-                          : `全选本页待首封（${unsentRowIds.length}）`}
-                      </Button>
+                      {unsentRowIds.length > 0 && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant="outline"
+                          onClick={() =>
+                            setSelectedIds(
+                              allUnsentSelected ? [] : unsentRowIds,
+                            )
+                          }
+                        >
+                          {allUnsentSelected
+                            ? '取消全选'
+                            : `全选本页待首封（${unsentRowIds.length}）`}
+                        </Button>
+                      )}
+                      {readyIdsQuery.data && readyIdsQuery.data.total > 0 && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={
+                            selectedUnsentIds.length > 0 ? 'outline' : 'default'
+                          }
+                          onClick={() => {
+                            setSelectedIds(readyIdsQuery.data.ids);
+                            setForm('batch-send');
+                          }}
+                        >
+                          {activeFilterChips.length > 0
+                            ? `按当前筛选批量发信（${readyIdsQuery.data.ids.length}${
+                                readyIdsQuery.data.total >
+                                readyIdsQuery.data.ids.length
+                                  ? ` / 共 ${readyIdsQuery.data.total}`
+                                  : ''
+                              } 位）`
+                            : `全部待首封批量发信（${readyIdsQuery.data.ids.length} 位）`}
+                        </Button>
+                      )}
                       {selectedUnsentIds.length > 0 && (
                         <Button
                           type="button"
@@ -535,14 +766,168 @@ export default function OutreachPage() {
                         >
                           {form === 'batch-send'
                             ? '收起批量发信'
-                            : `批量排期发信（已选 ${selectedUnsentIds.length} 位）`}
+                            : `发送已选（${selectedUnsentIds.length} 位）`}
+                        </Button>
+                      )}
+                      {selectedAnyIds.length > 0 && (
+                        <Button
+                          type="button"
+                          size="sm"
+                          variant={
+                            form === 'bulk-profile' ? 'secondary' : 'outline'
+                          }
+                          onClick={() =>
+                            setForm(
+                              form === 'bulk-profile' ? null : 'bulk-profile',
+                            )
+                          }
+                        >
+                          批量打标签（{selectedAnyIds.length}）
                         </Button>
                       )}
                       <span className="text-muted-foreground">
-                        选中未发首封的创作者后，可一键按美东三个随机时段自动排期发送。
+                        {activeFilterChips.length > 0
+                          ? `当前筛选：${activeFilterChips.join(' · ')}`
+                          : '筛选国家或博主类型后，可直接一键选中匹配博主批量排期发信。'}
                       </span>
                     </div>
                   )}
+                {writable &&
+                  form === 'bulk-profile' &&
+                  selectedAnyIds.length > 0 && (
+                    <div className="mt-2 flex flex-wrap items-end gap-2 rounded-md border bg-muted/30 p-2.5 text-xs">
+                      <div className="space-y-1">
+                        <label htmlFor="bulk-country">批量设置国家/地区</label>
+                        <select
+                          id="bulk-country"
+                          value={bulkCountry}
+                          onChange={(event) =>
+                            setBulkCountry(event.target.value)
+                          }
+                          className="block h-8 rounded-md border border-input bg-card px-2 text-xs"
+                        >
+                          <option value="">不修改</option>
+                          <option value="__clear__">清空国家</option>
+                          {creatorCountryOptions.map((item) => (
+                            <option key={item.code} value={item.code}>
+                              {item.label} ({item.code})
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <div className="space-y-1">
+                        <label htmlFor="bulk-creator-type">
+                          批量设置博主类型
+                        </label>
+                        <select
+                          id="bulk-creator-type"
+                          value={bulkCreatorType}
+                          onChange={(event) =>
+                            setBulkCreatorType(event.target.value)
+                          }
+                          className="block h-8 rounded-md border border-input bg-card px-2 text-xs"
+                        >
+                          <option value="">不修改</option>
+                          <option value="__clear__">清空类型</option>
+                          {creatorTypePresets.map((preset) => (
+                            <option key={preset} value={preset}>
+                              {preset}
+                            </option>
+                          ))}
+                        </select>
+                      </div>
+                      <Button
+                        type="button"
+                        size="sm"
+                        disabled={
+                          bulkProfile.isPending ||
+                          (!bulkCountry && !bulkCreatorType)
+                        }
+                        onClick={() =>
+                          bulkProfile.mutate({
+                            creatorIds: selectedAnyIds,
+                            ...(bulkCountry
+                              ? {
+                                  country:
+                                    bulkCountry === '__clear__'
+                                      ? null
+                                      : bulkCountry,
+                                }
+                              : {}),
+                            ...(bulkCreatorType
+                              ? {
+                                  creatorType:
+                                    bulkCreatorType === '__clear__'
+                                      ? null
+                                      : bulkCreatorType,
+                                }
+                              : {}),
+                          })
+                        }
+                      >
+                        {bulkProfile.isPending
+                          ? '保存中…'
+                          : `应用到已选 ${selectedAnyIds.length} 位`}
+                      </Button>
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="ghost"
+                        onClick={() => setForm(null)}
+                      >
+                        取消
+                      </Button>
+                      {bulkProfile.error && (
+                        <p
+                          role="alert"
+                          className="w-full text-xs text-status-danger-fg"
+                        >
+                          {bulkProfile.error.message}
+                        </p>
+                      )}
+                    </div>
+                  )}
+                {enrichProfiles.error && (
+                  <p
+                    role="alert"
+                    className="mt-2 text-xs text-status-danger-fg"
+                  >
+                    {enrichProfiles.error.message}
+                  </p>
+                )}
+                {enrichProfiles.data && (
+                  <div
+                    role="status"
+                    className="mt-2 flex flex-wrap items-center gap-2 rounded-md bg-status-info-bg px-2.5 py-1.5 text-xs text-status-info-fg"
+                  >
+                    <span>
+                      {enrichProfiles.data.scanned === 0
+                        ? '当前所有创作者均已补全或检查过国家与类型。'
+                        : `本次检查 ${enrichProfiles.data.scanned} 位创作者：补全国家 ${enrichProfiles.data.updatedCountry} 位、自动识别博主类型 ${enrichProfiles.data.updatedType} 位。`}
+                      {enrichProfiles.data.remaining > 0 &&
+                        ` 还有 ${enrichProfiles.data.remaining} 位未检查。`}
+                    </span>
+                    {enrichProfiles.data.remaining > 0 && (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-6 bg-card px-2 text-xs"
+                        disabled={enrichProfiles.isPending}
+                        onClick={() => enrichProfiles.mutate()}
+                      >
+                        继续下一批
+                      </Button>
+                    )}
+                    <button
+                      type="button"
+                      className="ml-auto text-xs underline"
+                      onClick={() => enrichProfiles.reset()}
+                    >
+                      关闭
+                    </button>
+                  </div>
+                )}
                 {batchResult && (
                   <div
                     role="status"
@@ -800,6 +1185,23 @@ export default function OutreachPage() {
                             >
                               {row.name || row.link}
                             </Button>
+                            {(row.country || row.creatorType) && (
+                              <div className="mt-1 flex flex-wrap items-center gap-1">
+                                {row.country && (
+                                  <Badge
+                                    variant="neutral"
+                                    className="text-[11px]"
+                                  >
+                                    {formatCountryLabel(row.country)}
+                                  </Badge>
+                                )}
+                                {row.creatorType && (
+                                  <Badge variant="info" className="text-[11px]">
+                                    {row.creatorType}
+                                  </Badge>
+                                )}
+                              </div>
+                            )}
                           </TableCell>
                           {!showingSent && (
                             <TableCell className="hidden md:table-cell">
@@ -883,15 +1285,15 @@ export default function OutreachPage() {
             ) : (
               <EmptyState
                 title={
-                  query || outreachStatus
+                  hasActiveFilters
                     ? '没有匹配的创作者'
                     : contactTab === 'available'
                       ? '暂无已有邮箱的创作者'
                       : '暂无待补邮箱的创作者'
                 }
                 description={
-                  query || outreachStatus
-                    ? '调整关键词或筛选状态再试。'
+                  hasActiveFilters
+                    ? '调整关键词、国家、博主类型或发信状态再试。'
                     : contactTab === 'available'
                       ? '可以在「待补邮箱」里点击补全，或在「寻找任务」中设置每日有邮箱寻人目标。'
                       : '所有创作者均已补全邮箱，或前往「寻找任务」发现更多创作者。'
@@ -985,6 +1387,48 @@ function CreatorForm({
           )}
         </div>
       ))}
+      <div>
+        <label
+          className="mb-1 block text-xs font-medium"
+          htmlFor="creator-country"
+        >
+          国家/地区（选填）
+        </label>
+        <select
+          id="creator-country"
+          name="country"
+          defaultValue=""
+          className="h-8 w-full rounded-md border border-input bg-card px-2 text-sm"
+        >
+          <option value="">暂不指定</option>
+          {creatorCountryOptions.map((item) => (
+            <option key={item.code} value={item.code}>
+              {item.label} ({item.code})
+            </option>
+          ))}
+        </select>
+      </div>
+      <div>
+        <label
+          className="mb-1 block text-xs font-medium"
+          htmlFor="creator-type"
+        >
+          博主类型（选填）
+        </label>
+        <select
+          id="creator-type"
+          name="creatorType"
+          defaultValue=""
+          className="h-8 w-full rounded-md border border-input bg-card px-2 text-sm"
+        >
+          <option value="">自动识别 / 暂不指定</option>
+          {creatorTypePresets.map((preset) => (
+            <option key={preset} value={preset}>
+              {preset}
+            </option>
+          ))}
+        </select>
+      </div>
       {save.error && (
         <p role="alert" className="text-xs text-status-danger-fg sm:col-span-2">
           {save.error.message}
@@ -1046,7 +1490,7 @@ function ImportForm({
         <a
           className="text-[13px] text-primary underline"
           download="creators.csv"
-          href="data:text/csv;charset=utf-8,link%2Cname%2Cemail%0D%0A"
+          href="data:text/csv;charset=utf-8,link%2Cname%2Cemail%2Ccountry%2Ccreator_type%0D%0A"
         >
           下载 CSV 模板
         </a>

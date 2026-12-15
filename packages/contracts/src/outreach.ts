@@ -27,6 +27,187 @@ export function normalizeCreatorLink(raw: string) {
   }
 }
 
+export const creatorTypePresets = [
+  '纹身师',
+  '纹身内容/测评',
+  '艺术/插画',
+  '生活方式/时尚',
+  '科技/AI工具',
+  '娱乐/短剧',
+  '其他',
+] as const;
+export type CreatorTypePreset = (typeof creatorTypePresets)[number];
+
+export const creatorCountryOptions = [
+  { code: 'US', label: '美国' },
+  { code: 'GB', label: '英国' },
+  { code: 'CA', label: '加拿大' },
+  { code: 'AU', label: '澳大利亚' },
+  { code: 'DE', label: '德国' },
+  { code: 'FR', label: '法国' },
+  { code: 'ES', label: '西班牙' },
+  { code: 'IT', label: '意大利' },
+  { code: 'NL', label: '荷兰' },
+  { code: 'SE', label: '瑞典' },
+  { code: 'PL', label: '波兰' },
+  { code: 'BR', label: '巴西' },
+  { code: 'MX', label: '墨西哥' },
+  { code: 'JP', label: '日本' },
+  { code: 'KR', label: '韩国' },
+  { code: 'IN', label: '印度' },
+  { code: 'SG', label: '新加坡' },
+  { code: 'PH', label: '菲律宾' },
+  { code: 'ID', label: '印尼' },
+  { code: 'CN', label: '中国' },
+  { code: 'TW', label: '中国台湾' },
+  { code: 'HK', label: '中国香港' },
+] as const;
+
+const countryLabelMap = new Map<string, string>(
+  creatorCountryOptions.map((item) => [item.code, item.label]),
+);
+
+export function normalizeCountryCode(
+  raw: string | null | undefined,
+): string | null {
+  if (!raw) return null;
+  const code = raw.trim().toUpperCase();
+  return /^[A-Z]{2}$/.test(code) ? code : null;
+}
+
+export function formatCountryLabel(code: string | null | undefined): string {
+  const normalized = normalizeCountryCode(code);
+  if (!normalized) return '未知国家';
+  const preset = countryLabelMap.get(normalized);
+  if (preset) return `${preset} (${normalized})`;
+  try {
+    const names = new Intl.DisplayNames(['zh-CN'], { type: 'region' });
+    const display = names.of(normalized);
+    if (display && display !== normalized) return `${display} (${normalized})`;
+  } catch {
+    // fallback to raw ISO-2 code
+  }
+  return normalized;
+}
+
+export function inferCreatorType(signals: {
+  name?: string | null;
+  description?: string | null;
+  videoTitle?: string | null;
+  keyword?: string | null;
+}): CreatorTypePreset | null {
+  const haystack = [
+    signals.name ?? '',
+    signals.description ?? '',
+    signals.videoTitle ?? '',
+    signals.keyword ?? '',
+  ]
+    .join(' ')
+    .toLowerCase();
+  if (!haystack.trim()) return null;
+
+  if (
+    /\b(?:tattoo\s*artist|tattooer|tattooist|ink\s*studio|tattoo\s*studio|tattoo\s*shop|tattoo\s*machine|tattooing|microblading|handpoke|stick\s*and\s*poke|blackwork\s*artist|realism\s*tattoo)\b|纹身师|刺青师|纹身工作室/iu.test(
+      haystack,
+    )
+  ) {
+    return '纹身师';
+  }
+  if (
+    /\b(?:tattoo|tattoos|tattooed|inked|piercing|sleeve\s*tattoo|flash\s*sheet|cover\s*up\s*tattoo|tattoo\s*ideas|tattoo\s*design|temporary\s*tattoo)\b|纹身|刺青/iu.test(
+      haystack,
+    )
+  ) {
+    return '纹身内容/测评';
+  }
+  if (
+    /\b(?:illustration|illustrator|drawing|sketch|sketchbook|procreate|painting|painter|fine\s*art|concept\s*art|digital\s*art|graphic\s*design|calligraphy|graffiti)\b|插画|手绘|绘画|美术|设计师/iu.test(
+      haystack,
+    )
+  ) {
+    return '艺术/插画';
+  }
+  if (
+    /\b(?:ai\s*tool|chatgpt|midjourney|sora|runway|tech\s*review|software|saas|app\s*review|gadget|coding|developer|artificial\s*intelligence)\b|ai工具|科技|测评|数码|软件/iu.test(
+      haystack,
+    )
+  ) {
+    return '科技/AI工具';
+  }
+  if (
+    /\b(?:fashion|streetwear|outfit|ootd|lifestyle|vlog|beauty|makeup|skincare|menswear|style\s*tips|fitness|gym)\b|穿搭|时尚|生活方式|美妆|潮流/iu.test(
+      haystack,
+    )
+  ) {
+    return '生活方式/时尚';
+  }
+  if (
+    /\b(?:drama|short\s*film|comedy|skit|anime|manga|gaming|gamer|movie\s*recap|storytime|animation)\b|短剧|影视|动漫|游戏|娱乐/iu.test(
+      haystack,
+    )
+  ) {
+    return '娱乐/短剧';
+  }
+  return null;
+}
+
+export const creatorTypeSchema = z
+  .string()
+  .trim()
+  .max(40, '博主类型最多 40 字符')
+  .refine((value) => !value.includes('\0'), '博主类型含无效字符');
+
+export const creatorCountrySchema = z
+  .string()
+  .trim()
+  .transform((value) => value.toUpperCase())
+  .refine(
+    (value) => value === '' || /^[A-Z]{2}$/.test(value),
+    '国家须为 2 位 ISO 国家代码（如 US、GB、CA）',
+  );
+
+export const creatorProfileUpdateInput = z
+  .object({
+    creatorType: z
+      .union([creatorTypeSchema, z.null()])
+      .transform((value) => (value ? value : null))
+      .optional(),
+    country: z
+      .union([creatorCountrySchema, z.null()])
+      .transform((value) => (value ? value : null))
+      .optional(),
+  })
+  .refine(
+    (value) => value.creatorType !== undefined || value.country !== undefined,
+    '请至少填写博主类型或国家',
+  );
+export type CreatorProfileUpdateInput = z.infer<
+  typeof creatorProfileUpdateInput
+>;
+
+export const creatorBulkProfileUpdateInput = z
+  .object({
+    creatorIds: z
+      .array(z.uuid())
+      .min(1, '请至少选择一位创作者')
+      .max(500, '单次最多更新 500 位创作者'),
+    creatorType: z
+      .union([creatorTypeSchema, z.null()])
+      .transform((value) => (value ? value : null))
+      .optional(),
+    country: z
+      .union([creatorCountrySchema, z.null()])
+      .transform((value) => (value ? value : null))
+      .optional(),
+  })
+  .refine(
+    (value) => value.creatorType !== undefined || value.country !== undefined,
+    '请至少选择要更新的博主类型或国家',
+  );
+export type CreatorBulkProfileUpdateInput = z.infer<
+  typeof creatorBulkProfileUpdateInput
+>;
+
 export const outreachEmail = z
   .email({ error: '邮箱格式无效' })
   .max(254)
@@ -47,6 +228,12 @@ export const creatorInput = z.object({
     .refine((value) => !value.includes('\0'), '名称含无效字符')
     .default(''),
   email: z.union([outreachEmail, z.literal('')]).default(''),
+  creatorType: creatorTypeSchema
+    .optional()
+    .transform((value) => (value ? value : undefined)),
+  country: creatorCountrySchema
+    .optional()
+    .transform((value) => (value ? value : undefined)),
 });
 export const creatorCsv = z.object({
   csv: z
@@ -76,6 +263,8 @@ export type YouTubeSource = {
   keyword: string;
   collectedAt: string;
   subscribers: string | null;
+  country?: string | null;
+  defaultLanguage?: string | null;
 };
 
 export type YouTubeCandidate = {
@@ -83,6 +272,8 @@ export type YouTubeCandidate = {
   source: YouTubeSource;
   token: string;
   email?: string | null;
+  creatorType?: string | null;
+  country?: string | null;
 };
 export type CreatorEnrichEmailsResult = {
   scanned: number;
@@ -90,6 +281,16 @@ export type CreatorEnrichEmailsResult = {
   remaining: number;
   nextOffset: number;
   items: { id: string; name: string; email: string; source: string }[];
+};
+export type CreatorEnrichProfilesResult = {
+  scanned: number;
+  updatedCountry: number;
+  updatedType: number;
+  remaining: number;
+};
+export type CreatorReadyIdsResult = {
+  total: number;
+  ids: string[];
 };
 export type PublicContactSuggestion = {
   email: string;
@@ -379,6 +580,8 @@ export type OutreachInboxItem = {
   rootId: string;
   creatorId: string;
   creatorName: string;
+  creatorType?: string | null;
+  country?: string | null;
   provider: OutreachProvider;
   mailbox: string;
   sender: string;
@@ -451,6 +654,8 @@ export type OutreachInboxDetail = OutreachMailPreview & {
   rootId: string;
   creatorId: string;
   creatorName: string;
+  creatorType?: string | null;
+  country?: string | null;
   provider: OutreachProvider;
   mailbox: string;
   category: ReplyCategory | null;
@@ -496,6 +701,10 @@ export type CreatorPoolSummary = {
   missingEmail: number;
   todayWithEmail: number;
   dailyEmailGoal: number;
+  countries: { code: string; count: number }[];
+  creatorTypes: { type: string; count: number }[];
+  missingCountry: number;
+  missingType: number;
 };
 
 export const creatorOutreachStatus = z.enum([
@@ -516,6 +725,8 @@ export type Creator = {
   link: string;
   name: string;
   email: string;
+  creatorType?: string | null;
+  country?: string | null;
   batchId: string | null;
   createdAt: string;
   youtubeSource?: YouTubeSource | null;

@@ -19,6 +19,7 @@ import {
   X,
 } from 'lucide-react';
 import {
+  formatCountryLabel,
   formatReplySubject,
   replyCategory,
   type OutreachInboxDetail,
@@ -98,6 +99,8 @@ export function OutreachInbox({
   const client = useQueryClient();
   const queryKey = ['outreach-inbox', base, decisions];
   const [filter, setFilter] = useState<InboxFilter>('all');
+  const [countryFilter, setCountryFilter] = useState('');
+  const [typeFilter, setTypeFilter] = useState('');
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
@@ -135,6 +138,23 @@ export function OutreachInbox({
     return { all: rows.length, unreplied, interested, replied, mine };
   }, [actorId, rows]);
 
+  const { inboxCountries, inboxTypes } = useMemo(() => {
+    const countryMap = new Map<string, number>();
+    const typeMap = new Map<string, number>();
+    for (const row of rows) {
+      if (row.country) {
+        countryMap.set(row.country, (countryMap.get(row.country) ?? 0) + 1);
+      }
+      if (row.creatorType) {
+        typeMap.set(row.creatorType, (typeMap.get(row.creatorType) ?? 0) + 1);
+      }
+    }
+    return {
+      inboxCountries: [...countryMap.entries()].sort((a, b) => b[1] - a[1]),
+      inboxTypes: [...typeMap.entries()].sort((a, b) => b[1] - a[1]),
+    };
+  }, [rows]);
+
   const filteredRows = useMemo(() => {
     const q = search.trim().toLowerCase();
     return rows.filter((row) => {
@@ -144,16 +164,32 @@ export function OutreachInbox({
       if (filter === 'interested' && row.category !== '有意向') return false;
       if (filter === 'mine' && (!actorId || row.ownerId !== actorId))
         return false;
+      if (countryFilter === '__empty__' && row.country) return false;
+      if (
+        countryFilter &&
+        countryFilter !== '__empty__' &&
+        row.country !== countryFilter
+      )
+        return false;
+      if (typeFilter === '__empty__' && row.creatorType) return false;
+      if (
+        typeFilter &&
+        typeFilter !== '__empty__' &&
+        row.creatorType !== typeFilter
+      )
+        return false;
       if (!q) return true;
       return (
         row.creatorName.toLowerCase().includes(q) ||
         row.sender.toLowerCase().includes(q) ||
         row.subject.toLowerCase().includes(q) ||
         row.excerpt.toLowerCase().includes(q) ||
-        row.mailbox.toLowerCase().includes(q)
+        row.mailbox.toLowerCase().includes(q) ||
+        (row.country ?? '').toLowerCase().includes(q) ||
+        (row.creatorType ?? '').toLowerCase().includes(q)
       );
     });
-  }, [actorId, filter, rows, search]);
+  }, [actorId, countryFilter, filter, rows, search, typeFilter]);
 
   const activeRow =
     filteredRows.find((row) => row.id === selectedId) ??
@@ -284,25 +320,59 @@ export function OutreachInbox({
           })}
         </div>
 
-        <div className="relative w-full sm:w-64">
-          <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
-          <Input
-            value={search}
-            onChange={(event) => setSearch(event.target.value)}
-            placeholder="搜索创作者、邮箱或主题…"
-            aria-label="搜索回信"
-            className="h-8 pl-8 pr-7 text-xs"
-          />
-          {search && (
-            <button
-              type="button"
-              aria-label="清空搜索"
-              onClick={() => setSearch('')}
-              className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
-            >
-              <X className="h-3.5 w-3.5" />
-            </button>
+        <div className="flex w-full flex-wrap items-center gap-1.5 sm:w-auto">
+          {rows.length > 0 && (
+            <>
+              <select
+                aria-label="按国家筛选回信"
+                value={countryFilter}
+                onChange={(event) => setCountryFilter(event.target.value)}
+                className="h-8 rounded-md border border-input bg-card px-2 text-xs text-foreground"
+              >
+                <option value="">全部国家</option>
+                {inboxCountries.map(([code, count]) => (
+                  <option key={code} value={code}>
+                    {formatCountryLabel(code)} ({count})
+                  </option>
+                ))}
+                <option value="__empty__">未填国家</option>
+              </select>
+              <select
+                aria-label="按博主类型筛选回信"
+                value={typeFilter}
+                onChange={(event) => setTypeFilter(event.target.value)}
+                className="h-8 rounded-md border border-input bg-card px-2 text-xs text-foreground"
+              >
+                <option value="">全部类型</option>
+                {inboxTypes.map(([type, count]) => (
+                  <option key={type} value={type}>
+                    {type} ({count})
+                  </option>
+                ))}
+                <option value="__empty__">未分类</option>
+              </select>
+            </>
           )}
+          <div className="relative min-w-44 flex-1 sm:w-56 sm:flex-initial">
+            <Search className="pointer-events-none absolute top-1/2 left-2.5 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              value={search}
+              onChange={(event) => setSearch(event.target.value)}
+              placeholder="搜索创作者、邮箱或主题…"
+              aria-label="搜索回信"
+              className="h-8 pl-8 pr-7 text-xs"
+            />
+            {search && (
+              <button
+                type="button"
+                aria-label="清空搜索"
+                onClick={() => setSearch('')}
+                className="absolute top-1/2 right-2 -translate-y-1/2 text-muted-foreground hover:text-foreground"
+              >
+                <X className="h-3.5 w-3.5" />
+              </button>
+            )}
+          </div>
         </div>
       </div>
 
@@ -410,6 +480,16 @@ export function OutreachInbox({
                           <Badge variant={categoryVariant(row.category)}>
                             {row.category ?? '待分类'}
                           </Badge>
+                          {row.country && (
+                            <Badge variant="neutral" className="text-[11px]">
+                              {formatCountryLabel(row.country)}
+                            </Badge>
+                          )}
+                          {row.creatorType && (
+                            <Badge variant="info" className="text-[11px]">
+                              {row.creatorType}
+                            </Badge>
+                          )}
                           {row.unsubscribed && (
                             <Badge variant="danger">已退订</Badge>
                           )}
@@ -473,6 +553,14 @@ export function OutreachInbox({
                       <Badge variant={rowReplyStatus(activeRow).variant}>
                         {rowReplyStatus(activeRow).label}
                       </Badge>
+                      {activeRow.country && (
+                        <Badge variant="neutral">
+                          {formatCountryLabel(activeRow.country)}
+                        </Badge>
+                      )}
+                      {activeRow.creatorType && (
+                        <Badge variant="info">{activeRow.creatorType}</Badge>
+                      )}
                       {activeRow.unsubscribed && (
                         <Badge variant="danger">已退订</Badge>
                       )}

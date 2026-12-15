@@ -43,19 +43,33 @@ export class YouTubeService {
         throw new ServiceUnavailableException(error.message);
       throw new BadGatewayException(error.message);
     });
-    return hits.map(({ name, source, publicContacts }) => {
-      const best = pickBestPublicContact(publicContacts);
-      const contact = best ? { email: best.email, source: best.source } : null;
-      const payload = Buffer.from(
-        JSON.stringify({ product, actor, name, source, contact }),
-      ).toString('base64url');
-      return {
-        name,
-        source,
-        email: best?.email ?? null,
-        token: `${payload}.${this.sign(payload).toString('base64url')}`,
-      };
-    });
+    return hits.map(
+      ({ name, source, country, creatorType, publicContacts }) => {
+        const best = pickBestPublicContact(publicContacts);
+        const contact = best
+          ? { email: best.email, source: best.source }
+          : null;
+        const payload = Buffer.from(
+          JSON.stringify({
+            product,
+            actor,
+            name,
+            source,
+            country: country ?? source.country ?? null,
+            creatorType: creatorType ?? null,
+            contact,
+          }),
+        ).toString('base64url');
+        return {
+          name,
+          source,
+          country: country ?? source.country ?? null,
+          creatorType: creatorType ?? null,
+          email: best?.email ?? null,
+          token: `${payload}.${this.sign(payload).toString('base64url')}`,
+        };
+      },
+    );
   }
 
   verify(product: string, actor: string, token: string) {
@@ -71,7 +85,10 @@ export class YouTubeService {
       throw new BadRequestException('候选凭据无效，请重新搜索');
     const candidate = JSON.parse(
       Buffer.from(payload, 'base64url').toString('utf8'),
-    ) as Pick<YouTubeCandidate, 'name' | 'source'> & {
+    ) as Pick<
+      YouTubeCandidate,
+      'name' | 'source' | 'country' | 'creatorType'
+    > & {
       product: string;
       actor: string;
       contact?: { email: string; source: string } | null;

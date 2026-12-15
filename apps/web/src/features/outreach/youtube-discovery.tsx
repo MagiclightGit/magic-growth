@@ -1,6 +1,10 @@
 import { useId, useState } from 'react';
 import { useMutation } from '@tanstack/react-query';
-import type { Creator, YouTubeCandidate } from '@guangmo/contracts';
+import {
+  formatCountryLabel,
+  type Creator,
+  type YouTubeCandidate,
+} from '@guangmo/contracts';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -115,57 +119,67 @@ export function YouTubeDiscovery({
             </TableRow>
           </TableHeader>
           <TableBody>
-            {search.data.map(({ name, source, email, token }) => (
-              <TableRow key={source.channelId}>
-                <TableCell className="whitespace-normal break-words">
-                  <a
-                    className="text-primary hover:underline"
-                    href={`https://www.youtube.com/channel/${source.channelId}`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    {name || source.channelId}
-                  </a>
-                  <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                    <span>订阅数 {source.subscribers ?? '未知'}</span>
-                    {email ? (
-                      <Badge variant="success">{email}</Badge>
-                    ) : (
-                      <span>未在简介发现邮箱</span>
-                    )}
-                  </div>
-                </TableCell>
-                <TableCell className="whitespace-normal break-words">
-                  <a
-                    className="text-primary hover:underline"
-                    href={`https://www.youtube.com/watch?v=${source.videoId}`}
-                    target="_blank"
-                    rel="noreferrer"
-                  >
-                    {source.videoTitle}
-                  </a>
-                  <div className="text-xs text-muted-foreground">
-                    {source.keyword} · {dateTime(source.collectedAt)}
-                  </div>
-                </TableCell>
-                <TableCell>
-                  {saved[token] ? (
-                    <Badge variant="success">{saved[token]}</Badge>
-                  ) : (
-                    <Button
-                      type="button"
-                      size="sm"
-                      variant="outline"
-                      disabled={save.isPending || search.isPending}
-                      aria-label={`入库 ${name || source.channelId}`}
-                      onClick={() => save.mutate(token)}
+            {search.data.map(
+              ({ name, source, email, country, creatorType, token }) => (
+                <TableRow key={source.channelId}>
+                  <TableCell className="whitespace-normal break-words">
+                    <a
+                      className="text-primary hover:underline"
+                      href={`https://www.youtube.com/channel/${source.channelId}`}
+                      target="_blank"
+                      rel="noreferrer"
                     >
-                      入库
-                    </Button>
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
+                      {name || source.channelId}
+                    </a>
+                    <div className="mt-0.5 flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                      <span>订阅数 {source.subscribers ?? '未知'}</span>
+                      {(country ?? source.country) && (
+                        <Badge variant="neutral">
+                          {formatCountryLabel(country ?? source.country)}
+                        </Badge>
+                      )}
+                      {creatorType && (
+                        <Badge variant="info">{creatorType}</Badge>
+                      )}
+                      {email ? (
+                        <Badge variant="success">{email}</Badge>
+                      ) : (
+                        <span>未在简介发现邮箱</span>
+                      )}
+                    </div>
+                  </TableCell>
+                  <TableCell className="whitespace-normal break-words">
+                    <a
+                      className="text-primary hover:underline"
+                      href={`https://www.youtube.com/watch?v=${source.videoId}`}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      {source.videoTitle}
+                    </a>
+                    <div className="text-xs text-muted-foreground">
+                      {source.keyword} · {dateTime(source.collectedAt)}
+                    </div>
+                  </TableCell>
+                  <TableCell>
+                    {saved[token] ? (
+                      <Badge variant="success">{saved[token]}</Badge>
+                    ) : (
+                      <Button
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        disabled={save.isPending || search.isPending}
+                        aria-label={`入库 ${name || source.channelId}`}
+                        onClick={() => save.mutate(token)}
+                      >
+                        入库
+                      </Button>
+                    )}
+                  </TableCell>
+                </TableRow>
+              ),
+            )}
           </TableBody>
         </Table>
       )}

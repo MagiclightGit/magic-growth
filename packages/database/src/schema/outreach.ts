@@ -116,6 +116,8 @@ export const creators = pgTable(
     normalizedLink: text('normalized_link').notNull(),
     name: text('name').notNull(),
     email: text('email').notNull(),
+    creatorType: text('creator_type'),
+    country: text('country'),
     actorId: text('actor_id').notNull(),
     batchId: uuid('batch_id').references(() => batches.id),
     youtubeSource: jsonb('youtube_source').$type<YouTubeSource>(),
@@ -129,6 +131,11 @@ export const creators = pgTable(
   (t) => [
     unique('outreach_creator_link_unique').on(t.product, t.normalizedLink),
     index('outreach_creator_product_idx').on(t.product, t.createdAt),
+    index('outreach_creator_profile_idx').on(
+      t.product,
+      t.country,
+      t.creatorType,
+    ),
   ],
 );
 

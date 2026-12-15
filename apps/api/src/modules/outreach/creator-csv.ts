@@ -41,10 +41,13 @@ export function readCreatorCsv(csv: string): ImportRow[] {
     header?.malformed ||
     !columns.includes('link') ||
     new Set(columns).size !== columns.length ||
-    columns.some((column) => !['link', 'name', 'email'].includes(column))
+    columns.some(
+      (column) =>
+        !['link', 'name', 'email', 'country', 'creator_type'].includes(column),
+    )
   )
     throw new Error(
-      'CSV 表头须包含 link，可附加 name 和 email，每列只能出现一次',
+      'CSV 表头须包含 link，可附加 name、email、country、creator_type，每列只能出现一次',
     );
   if (!records.length || records.length > 500)
     throw new Error('CSV 须包含 1 至 500 条数据行');
@@ -60,10 +63,14 @@ export function readCreatorCsv(csv: string): ImportRow[] {
           reason: malformed ? 'CSV 引号格式无效' : '列数与表头不一致',
         },
       };
+    const countryIdx = columns.indexOf('country');
+    const typeIdx = columns.indexOf('creator_type');
     const parsed = creatorInput.safeParse({
       link,
       name: cells[columns.indexOf('name')]?.trim(),
       email: cells[columns.indexOf('email')]?.trim(),
+      ...(countryIdx >= 0 ? { country: cells[countryIdx]?.trim() } : {}),
+      ...(typeIdx >= 0 ? { creatorType: cells[typeIdx]?.trim() } : {}),
     });
     if (!parsed.success)
       return {

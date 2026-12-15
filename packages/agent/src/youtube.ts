@@ -1,5 +1,7 @@
 import {
   discoveryProposal,
+  inferCreatorType,
+  normalizeCountryCode,
   outreachEmail,
   type PublicContactSuggestion,
   type YouTubeCandidate,
@@ -58,6 +60,8 @@ const channelsResponse = z.object({
         snippet: z.object({
           title: z.string(),
           description: z.string().optional(),
+          country: z.string().optional(),
+          defaultLanguage: z.string().optional(),
         }),
         statistics: z.object({
           hiddenSubscriberCount: z.boolean().optional(),
@@ -696,6 +700,8 @@ export async function searchYouTubePage(
       .replaceAll('\0', '')
       .trim()
       .slice(0, 200);
+    const country = normalizeCountryCode(channel.snippet.country);
+    const defaultLanguage = channel.snippet.defaultLanguage?.trim() || null;
     const source = {
       channelId: channel.id,
       videoId: video.id.videoId,
@@ -705,9 +711,17 @@ export async function searchYouTubePage(
       subscribers: channel.statistics.hiddenSubscriberCount
         ? null
         : (channel.statistics.subscriberCount ?? null),
+      country,
+      defaultLanguage,
     };
     const channelDesc = channel.snippet.description ?? '';
     const videoDesc = videoDescById.get(video.id.videoId) ?? '';
+    const creatorType = inferCreatorType({
+      name,
+      description: channelDesc,
+      videoTitle: source.videoTitle,
+      keyword,
+    });
     const publicContacts = mergeRankedContacts([
       extractRankedContacts(
         channelDesc,
@@ -720,7 +734,7 @@ export async function searchYouTubePage(
         2,
       ),
     ]);
-    return [{ name, source, publicContacts }];
+    return [{ name, source, country, creatorType, publicContacts }];
   });
 
   return {
@@ -759,8 +773,65 @@ export async function searchYouTube(
 export type CollectedDiscoveryCreator = {
   name: string;
   source: YouTubeSearchHit['source'];
+  country?: string | null;
+  creatorType?: string | null;
   contact: PublicContactSuggestion | null;
 };
+
+export type YouTubeChannelProfile = {
+  channelId: string;
+  title: string;
+  description: string;
+  country: string | null;
+  defaultLanguage: string | null;
+};
+
+export async function fetchYouTubeChannelProfiles(
+  key: string | undefined,
+  channelIds: string[],
+): Promise<Map<string, YouTubeChannelProfile>> {
+  const uniqueIds = [
+    ...new Set(channelIds.filter((id) => /^UC[\w-]{22}$/.test(id))),
+  ];
+  const result = new Map<string, YouTubeChannelProfile>();
+  if (!uniqueIds.length) return result;
+  const request = youtubeRequest(key);
+  for (let offset = 0; offset < uniqueIds.length; offset += 50) {
+    const chunk = uniqueIds.slice(offset, offset + 50);
+    const raw = await request('channels', {
+      part: 'snippet',
+      id: chunk.join(','),
+    });
+    const parsed = z
+      .object({
+        items: z
+          .array(
+            z.object({
+              id: channelId,
+              snippet: z.object({
+                title: z.string(),
+                description: z.string().optional(),
+                country: z.string().optional(),
+                defaultLanguage: z.string().optional(),
+              }),
+            }),
+          )
+          .default([]),
+      })
+      .safeParse(raw);
+    if (!parsed.success) continue;
+    for (const item of parsed.data.items) {
+      result.set(item.id, {
+        channelId: item.id,
+        title: item.snippet.title.replaceAll('\0', '').trim(),
+        description: item.snippet.description ?? '',
+        country: normalizeCountryCode(item.snippet.country),
+        defaultLanguage: item.snippet.defaultLanguage?.trim() || null,
+      });
+    }
+  }
+  return result;
+}
 
 export async function collectYouTubeCreatorsUntilTarget(options: {
   targetCount: number;
@@ -848,6 +919,8 @@ export async function collectYouTubeCreatorsUntilTarget(options: {
       collected.push({
         name: item.name,
         source: item.source,
+        country: item.country ?? item.source.country ?? null,
+        creatorType: item.creatorType ?? null,
         contact: best ?? null,
       });
     }
