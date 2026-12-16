@@ -110,3 +110,7 @@ sudo journalctl -u guangmo-backup.service -n 20 --no-pager
 发布版本 `20261125-01`，包含每日站内简报、来源登记和采集、候选审核、竞品变化和视频观测。发布前完成数据库逻辑备份 `postgres/20261125T120003Z.dump`，随后成功应用迁移并启动 Web、API 和 Worker。
 
 线上核对通过 HTTPS、管理员登录、简报匿名访问拦截、候选与视频接口及 Redis 队列连接。Worker 已生成两份按产品归档的简报。线上来源列表为空。构建、类型检查、Lint、格式检查及 53 项测试通过。[Cloud Build](https://console.cloud.google.com/cloud-build/builds;region=asia-southeast1/719bac02-2ba9-4352-9e59-dfee8549844b?project=679337547569)
+
+## 2026-11-27 部署记录
+
+发布版本 `20261127-1e532fe`，对应建联需求 `f31e29dc0125` 的 PR 提交 `1e532fe`。发布前完成数据库逻辑备份 `postgres/20261127T115517Z.dump`，随后应用建联表迁移并启动 Web、API 和 Worker。线上建联入口与 API readiness 返回 200，建联邮箱接口对匿名访问返回 401。运营登录后的业务验收和 Gmail 专用测试邮箱的实际收发待核对。[发布提交](https://github.com/MagiclightGit/magic-growth/pull/6) · [Cloud Build](https://console.cloud.google.com/cloud-build/builds;region=asia-southeast1/a4746ca5-2ab2-4297-a3cc-0b83e5a32992?project=679337547569)

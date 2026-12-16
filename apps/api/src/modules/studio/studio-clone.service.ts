@@ -7,6 +7,8 @@ import {
 } from '@nestjs/common';
 import { and, desc, eq } from 'drizzle-orm';
 import { growth, studio } from '@guangmo/database';
+import { remixIssue, type VideoRemixInput } from '@guangmo/contracts';
+import { getRemixConfig } from '@guangmo/agent';
 import type {
   StudioCategory,
   StudioCloneCreateInput,
@@ -121,7 +123,12 @@ export class StudioCloneService {
     private readonly templates: StudioTemplatesService,
   ) {}
 
-  async uploadPublishingMedia(product: string, ext: string, buffer: Buffer) {
+  async uploadPublishingMedia(
+    product: string,
+    ext: string,
+    buffer: Buffer,
+    remix = false,
+  ) {
     await this.access.require(product, true);
     const formats: Record<string, [string, boolean]> = {
       mp4: ['video/mp4', buffer.toString('latin1', 4, 8) === 'ftyp'],
@@ -145,10 +152,16 @@ export class StudioCloneService {
     const format = formats[ext];
     if (!format?.[1])
       throw new BadRequestException('文件内容与格式不符，请检查视频或封面');
-    return this.uploadMedia({ ext, buffer, contentType: format[0] });
+    return this.uploadMedia({
+      ext,
+      buffer,
+      contentType: format[0],
+      remixProduct: remix ? product : undefined,
+    });
   }
 
   async uploadMedia(params: {
+    remixProduct?: string;
     ext: string;
     contentType: string;
     buffer: Buffer;
@@ -173,6 +186,7 @@ export class StudioCloneService {
 
     return this.magicLight.withSession((session) =>
       uploadMagicLightCloneMedia({
+        remixProduct: params.remixProduct,
         baseUrl: session.baseUrl,
         accessToken: session.accessToken,
         region: session.region,
@@ -188,6 +202,56 @@ export class StudioCloneService {
     return this.magicLight.withSession((session) =>
       identifyMagicLightProduct(session.baseUrl, session.accessToken, imageUrl),
     );
+  }
+
+  async remixConfig(product: string) {
+    await this.access.require(product, true);
+    return this.magicLight.withSession((s) =>
+      getRemixConfig(s.baseUrl, s.accessToken),
+    );
+  }
+  async createRemix(input: VideoRemixInput, actor: string) {
+    await this.access.require(input.product, true);
+    const config = await this.magicLight.withSession(async (s) => {
+      const prefix =
+        s.cdnHost.replace(/\/+$/, '') + `/video-clone/remix/${input.product}/`;
+      if (
+        !input.sourceVideoUrl.startsWith(prefix) ||
+        !/^[-a-f0-9]{36}\.[a-z0-9]+$/i.test(
+          input.sourceVideoUrl.slice(prefix.length),
+        )
+      )
+        throw new BadRequestException('请重新上传源视频');
+      return getRemixConfig(s.baseUrl, s.accessToken);
+    });
+    const issue = remixIssue(config, input);
+    if (issue) throw new BadRequestException(issue);
+    const runs = studio.studioCloneRuns;
+    const [row] = await this.database.db
+      .insert(runs)
+      .values({
+        id: input.requestId,
+        product: input.product,
+        createdBy: actor,
+        remoteTaskId: `v2v:${input.schemaVersion}:${input.requestId}`,
+        title: input.title,
+        sourceVideoUrl: input.sourceVideoUrl,
+        trimEndSec: input.durationSec,
+        durationSec: input.durationSec,
+        requirements: input.prompt,
+        runStatus: 'ready',
+        stage: 'waiting',
+        generationStatus: 'queued',
+        generationModel: input.model,
+        generationRatio: input.ratio,
+        generationResolution: input.resolution,
+        generationDurationSec: input.seconds,
+      })
+      .onConflictDoNothing()
+      .returning();
+    if (!row)
+      throw new ConflictException('该请求已提交，请刷新任务列表，勿重复扣费');
+    return transportRun(row);
   }
 
   async list(product?: string): Promise<StudioCloneRun[]> {
@@ -216,6 +280,7 @@ export class StudioCloneService {
     await this.access.require(row.product);
     if (
       sync &&
+      !row.remoteTaskId.startsWith('v2v:') &&
       (row.runStatus === 'parsing' || row.generationStatus === 'queued')
     ) {
       const updated = await this.syncFromRemote(row);
@@ -298,6 +363,8 @@ export class StudioCloneService {
       .limit(1);
     if (!row) throw new NotFoundException('爆款复刻任务不存在');
     await this.access.require(row.product, true);
+    if (row.remoteTaskId.startsWith('v2v:'))
+      throw new ConflictException('视频改编不支持修改拆解脚本');
     if (row.runStatus !== 'ready') {
       throw new ConflictException('拆解尚未完成，暂无法修改脚本');
     }
@@ -336,6 +403,8 @@ export class StudioCloneService {
       .limit(1);
     if (!row) throw new NotFoundException('爆款复刻任务不存在');
     await this.access.require(row.product, true);
+    if (row.remoteTaskId.startsWith('v2v:'))
+      throw new ConflictException('视频改编请使用新建任务');
     if (row.runStatus !== 'ready') {
       throw new ConflictException('请等待 AI 拆解完成后再发起生成');
     }
@@ -372,6 +441,8 @@ export class StudioCloneService {
       .limit(1);
     if (!row) throw new NotFoundException('爆款复刻任务不存在');
     await this.access.require(row.product, true);
+    if (row.remoteTaskId.startsWith('v2v:'))
+      throw new ConflictException('视频改编仅可复用提示词');
     if (!row.analysisResult) {
       throw new ConflictException('拆解结果尚未就绪，无法沉淀为模板');
     }

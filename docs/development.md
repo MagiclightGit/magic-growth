@@ -263,3 +263,9 @@ pnpm feishu:intake -- reply --message-id <om_xxx> --markdown "已提交 PR，待
 本地迁移 0043 后为 API、Worker 配置同一组织的 `BUNDLE_SOCIAL_API_KEY` 并重启，`WEB_ORIGIN` 必须是授权完成后可访问的 Web 地址。不要将密钥传给 Vite。选择产品 → 视频库 → 社媒账号与发布。管理员或获授权的 operator 首次连接时创建独立团队，不复用其他系统团队；viewer 只读。授权链接有效期 10 分钟。每个产品每个平台只支持一个目标。X 待开放。
 
 在视频详情选择当前有效成片、账号、可见范围和本地时间。提交后无需二次审核，未提交的成片不会自行发布。Worker 每 15 秒领取到期任务，Bundle 需要能下载有效 HTTPS 视频链接。待执行可取消；失败后修复原因再提交。待核实只查单，不能盲目重发。账号和任务按产品隔离，套餐额度仍按组织共享。平台回执与手工数据回填分开。上线前用受控账号逐平台验证授权、视频下载和回执。
+
+### 爆款复刻 · 视频改编（Video to Video）
+
+选择具体产品 → 爆款复刻 → 视频改编。管理员或获授权的 operator 可上传一条原片（上限 60 MB，另受模型限制），填写提示词并确认使用专属账号积分；viewer 只读。模型及输出选项取自该 MagicLight 连接的 `/api/toolbox/config`。不支持的模型不展示，不预估积分；账号需要有工具箱权限和余额。原片放在产品独立的 CDN 路径下。复用原片与提示词会创建新的付费任务。
+
+复用 `studio_clone_runs`，`remoteTaskId` 用 `v2v:<配置版本>:<请求 UUID>` 标识工作流，`generationTaskId` 保存工具箱记录 ID。Worker 复查权限后调用 `/api/animated-image/create`，通过 `/api/animated-image/query` 按 ID 查单，核对源视频后事务入库。提交结果不确定时不自动重发，先到工具箱核实。该模式不生成分镜、不套用分镜质检，不会自动发布。原有拆解任务继续走 video-clone。

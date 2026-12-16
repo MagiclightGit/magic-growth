@@ -48,6 +48,7 @@ import { useProducts } from '@/features/products/product-context';
 import { api, dateTime, post } from '@/lib/api';
 import { memberQuery } from '@/lib/queries';
 import { MagicLightConnectionBar } from './magiclight-connection-bar';
+import { RemixEditor, RemixDetail } from './remix-editor';
 
 const LANGUAGE_OPTIONS = [
   { value: 'en', label: '英语 (en)' },
@@ -95,6 +96,8 @@ function runBadge(run: StudioCloneRun): {
   label: string;
   variant: 'info' | 'warning' | 'success' | 'danger' | 'neutral';
 } {
+  if (run.remoteTaskId.startsWith('v2v:') && run.stage === 'unknown')
+    return { label: '待核实', variant: 'warning' };
   if (run.runStatus === 'parsing') {
     return { label: 'AI 拆解中', variant: 'info' };
   }
@@ -172,7 +175,8 @@ export default function StudioClonesPage() {
   const admin = member.data?.role === 'admin';
   const client = useQueryClient();
 
-  const [mode, setMode] = useState<'create' | 'detail'>('detail');
+  const [mode, setMode] = useState<'create' | 'detail' | 'remix'>('detail');
+  const [reuse, setReuse] = useState<StudioCloneRun>();
   const [selectedId, setSelectedId] = useState<string | null>(null);
 
   const mlStatus = useQuery({
@@ -220,13 +224,13 @@ export default function StudioClonesPage() {
   const activeRun =
     detailQuery.data ?? runs.find((r) => r.id === activeRunId) ?? null;
   const mlConnected = mlStatus.data?.status === 'connected';
-  const effectiveMode = !runs.length ? 'create' : mode;
+  const effectiveMode = mode === 'detail' && !runs.length ? 'create' : mode;
 
   return (
     <div className="min-w-0 space-y-3">
       <PageHeading
         title="爆款视频复刻"
-        description="上传爆款参考视频 → AI 拆解爆点与镜头提示词 → 人工修改框架与资产 → 一键生成成片并自动 QA 入视频库。"
+        description="让 AI 拆解分镜再复刻，或直接用提示词改编原片。生成结果自动存入当前产品的视频库。"
         action={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" size="sm" asChild>
@@ -244,11 +248,24 @@ export default function StudioClonesPage() {
             {writable && (
               <Button
                 size="sm"
+                variant="outline"
                 onClick={() => setMode('create')}
                 disabled={!product}
               >
                 <Plus className="h-3.5 w-3.5" />
-                新建爆款复刻
+                AI 拆解复刻
+              </Button>
+            )}
+            {writable && (
+              <Button
+                size="sm"
+                onClick={() => {
+                  setReuse(undefined);
+                  setMode('remix');
+                }}
+              >
+                <Wand2 />
+                视频改编
               </Button>
             )}
           </div>
@@ -265,7 +282,7 @@ export default function StudioClonesPage() {
       ) : (
         <div className="grid min-h-[560px] gap-3 lg:grid-cols-[330px_minmax(0,1fr)]">
           {/* Left run history list */}
-          <aside className="flex flex-col overflow-hidden rounded-lg border bg-card">
+          <aside className="order-last flex flex-col overflow-hidden rounded-lg border bg-card lg:order-first">
             <div className="flex items-center justify-between border-b px-3 py-2.5">
               <h2 className="text-xs font-semibold text-foreground">
                 复刻任务（{runs.length}）
@@ -297,11 +314,11 @@ export default function StudioClonesPage() {
             )}
             {clonesQuery.isSuccess && !runs.length && (
               <div className="p-6 text-center text-xs text-muted-foreground">
-                还没有爆款复刻记录，在右侧上传第一条参考视频即可开始。
+                暂无任务，上传参考视频开始创作。
               </div>
             )}
             {runs.length > 0 && (
-              <ul className="divide-y overflow-y-auto lg:max-h-[760px]">
+              <ul className="max-h-96 divide-y overflow-y-auto lg:max-h-[760px]">
                 {runs.map((run) => {
                   const selected =
                     effectiveMode === 'detail' && run.id === activeRunId;
@@ -331,7 +348,11 @@ export default function StudioClonesPage() {
                             {run.trimStartSec}s–{run.trimEndSec}s
                           </span>
                           <span>·</span>
-                          <span>{run.language}</span>
+                          <span>
+                            {run.remoteTaskId.startsWith('v2v:')
+                              ? '视频改编'
+                              : run.language}
+                          </span>
                           {run.generationModel && (
                             <>
                               <span>·</span>
@@ -366,7 +387,28 @@ export default function StudioClonesPage() {
 
           {/* Right workspace */}
           <div className="min-w-0">
-            {effectiveMode === 'create' ? (
+            {effectiveMode === 'remix' && writable ? (
+              <RemixEditor
+                key={`${product}-${reuse?.id ?? 'new'}`}
+                product={product}
+                connected={mlConnected}
+                reuse={reuse?.product === product ? reuse : undefined}
+                onCreated={(created) => {
+                  client.setQueryData<StudioCloneRun[]>(
+                    ['studio-clones', product],
+                    (old = []) => [
+                      created,
+                      ...old.filter((r) => r.id !== created.id),
+                    ],
+                  );
+                  setSelectedId(created.id);
+                  setMode('detail');
+                  void client.invalidateQueries({
+                    queryKey: ['studio-clones', product],
+                  });
+                }}
+              />
+            ) : effectiveMode === 'create' ? (
               <CreateCloneForm
                 product={product}
                 writable={writable}
@@ -378,6 +420,15 @@ export default function StudioClonesPage() {
                   void client.invalidateQueries({
                     queryKey: ['studio-clones', product],
                   });
+                }}
+              />
+            ) : activeRun?.remoteTaskId.startsWith('v2v:') ? (
+              <RemixDetail
+                run={activeRun}
+                writable={writable}
+                reuse={() => {
+                  setReuse(activeRun);
+                  setMode('remix');
                 }}
               />
             ) : activeRun ? (

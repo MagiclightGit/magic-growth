@@ -1,4 +1,5 @@
 import { and, desc, eq, or, sql } from 'drizzle-orm';
+import { reconcileRemix } from './video-remix.js';
 import {
   decryptMagicLightCredentials,
   encryptMagicLightCredentials,
@@ -149,6 +150,17 @@ export async function reconcileStudioCloneRuns(
   if (!session) return;
 
   for (const row of activeRuns) {
+    if (row.remoteTaskId.startsWith('v2v:')) {
+      try {
+        await reconcileRemix(db, row, session);
+      } catch (error) {
+        if (error instanceof MagicLightAuthError) {
+          session = await getWorkerMagicLightSession(db, secret, true);
+          if (!session) return;
+        } else console.error('视频改编任务同步失败', row.id);
+      }
+      continue;
+    }
     let remote;
     try {
       remote = await getMagicLightCloneTask(

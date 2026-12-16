@@ -311,4 +311,5 @@ export * from './outreach.js';
 export * from './outreach-schedule.js';
 export * from './studio.js';
 export * from './studio-clone.js';
+export * from './video-remix.js';
 export * from './feedback.js';

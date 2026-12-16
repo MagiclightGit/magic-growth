@@ -15,6 +15,7 @@ import {
 import { z } from 'zod';
 import {
   magicLightConnectionInput,
+  videoRemixInput,
   manualVideoInput,
   productId,
   studioCloneCreateInput,
@@ -164,6 +165,7 @@ export class StudioController {
   @Post('videos/upload')
   @Roles('admin', 'operator')
   uploadPublishingMedia(
+    @Query('purpose') purpose: string | undefined,
     @Query('product') product: string,
     @Query('ext') ext: string,
     @Req() req: AuthRequest,
@@ -178,6 +180,7 @@ export class StudioController {
         ext,
       ),
       body,
+      purpose === 'remix',
     );
   }
 
@@ -500,6 +503,16 @@ export class StudioController {
   }
 
   // Viral Video Clone Workflow (MagicLight video-clone)
+  @Get('remix/config')
+  @Roles('admin', 'operator')
+  remixConfig(@Query('product') product: string) {
+    return this.clones.remixConfig(parse(productId, product));
+  }
+  @Post('remix')
+  @Roles('admin', 'operator')
+  createRemix(@Body() body: unknown, @Req() req: AuthRequest) {
+    return this.clones.createRemix(parse(videoRemixInput, body), req.member.id);
+  }
   @Post('clones/identify-product')
   @Roles('admin', 'operator')
   identifyCloneProduct(@Body() body: unknown) {

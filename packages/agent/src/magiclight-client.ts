@@ -69,7 +69,7 @@ type ResultEnvelope<T> = {
   data?: T;
 };
 
-async function requestMagicLight<T>(
+export async function requestMagicLight<T>(
   baseUrl: string,
   path: string,
   options: {
@@ -123,7 +123,11 @@ async function requestMagicLight<T>(
   if (parsed?.code === 401) {
     throw new MagicLightAuthError(parsed.msg || parsed.message);
   }
-  if (!response.ok || parsed?.isOk === false) {
+  if (
+    !response.ok ||
+    parsed?.isOk === false ||
+    (path.startsWith('/api/animated-image/') && parsed?.code !== 200)
+  ) {
     const rawMsg =
       parsed?.msg ||
       parsed?.message ||
@@ -291,6 +295,7 @@ export async function getMagicLightCloneConfig(
 }
 
 export async function uploadMagicLightCloneMedia(params: {
+  remixProduct?: string;
   baseUrl: string;
   accessToken: string;
   region: MagicLightRegion;
@@ -301,7 +306,10 @@ export async function uploadMagicLightCloneMedia(params: {
 }): Promise<{ url: string }> {
   const safeExt =
     params.extension.toLowerCase().replace(/[^a-z0-9]/g, '') || 'bin';
-  const key = `video-clone/${randomUUID()}.${safeExt}`;
+  const folder = params.remixProduct
+    ? `video-clone/remix/${params.remixProduct}`
+    : 'video-clone';
+  const key = `${folder}/${randomUUID()}.${safeExt}`;
   let uploadUrl: string;
   if (params.region === 'cn') {
     const signed = await requestMagicLight<string[]>(
