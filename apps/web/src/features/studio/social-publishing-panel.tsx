@@ -28,15 +28,18 @@ export function SocialPublishingPanel({
   product,
   video,
   writable,
+  view,
 }: {
   product: string;
   video?: StudioVideo;
   writable: boolean;
+  view?: 'accounts' | 'queue' | 'history' | 'failed';
 }) {
   const client = useQueryClient();
   const [selected, setSelected] = useState<string[]>([]);
   const [schedule, setSchedule] = useState(false);
   const accounts = useQuery({
+    enabled: !view || view === 'accounts',
     queryKey: ['social-accounts', product],
     queryFn: () =>
       api<{ configured: boolean; accounts: SocialAccount[] }>(
@@ -44,8 +47,12 @@ export function SocialPublishingPanel({
       ),
   });
   const jobs = useQuery({
-    queryKey: ['social-jobs', product],
-    queryFn: () => api<SocialJob[]>(`/studio/social/jobs?product=${product}`),
+    enabled: view !== 'accounts',
+    queryKey: ['social-jobs', product, view],
+    queryFn: () =>
+      api<SocialJob[]>(
+        `/studio/social/jobs?product=${product}${view ? `&view=${view}` : ''}`,
+      ),
     refetchInterval: 15000,
   });
   const records = jobs.data?.filter((j) => !video || j.videoId === video.id);
@@ -59,10 +66,12 @@ export function SocialPublishingPanel({
       }
       setSelected([]);
       toast.success(
-        path.includes('social-publish') ? '已加入发布队列' : '操作完成',
+        path.includes('social-publish') || path === 'social/retry'
+          ? '已加入发布队列'
+          : '操作完成',
       );
       void client.invalidateQueries({ queryKey: ['social-jobs', product] });
-      void accounts.refetch();
+      if (!view || view === 'accounts') void accounts.refetch();
     },
     onError: (e) => toast.error(e.message),
   });
@@ -85,87 +94,94 @@ export function SocialPublishingPanel({
   const field = 'h-8 max-w-full rounded-md border bg-background px-2 text-xs';
   return (
     <section className="min-w-0 space-y-3 rounded-lg border bg-card p-3 text-xs">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <h3 className="font-semibold">
-          <ProductName id={product} /> · {video ? '自动发布' : '平台账号'}
-        </h3>
-        <Button
-          size="sm"
-          variant="outline"
-          disabled={accounts.isFetching}
-          onClick={() => void accounts.refetch()}
-        >
-          刷新账号
-        </Button>
-      </div>
-      {accounts.isLoading ? (
-        '正在检查账号…'
-      ) : accounts.error ? (
-        <p className="text-destructive">{accounts.error.message}</p>
-      ) : !accounts.data?.configured ? (
-        <Badge variant="warning">
-          尚未配置 Bundle Social，暂不能连接或发布
-        </Badge>
-      ) : null}
-      <div className="divide-y">
-        {socialPlatform.options.map((platform) => {
-          const a = accounts.data?.accounts.find(
-            (item) => item.platform === platform,
-          );
-          return (
-            <div
-              key={platform}
-              className="flex min-h-10 items-center justify-between gap-2"
+      {(!view || view === 'accounts') && (
+        <>
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <h3 className="font-semibold">
+              <ProductName id={product} /> · {video ? '自动发布' : '平台账号'}
+            </h3>
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={accounts.isFetching}
+              onClick={() => void accounts.refetch()}
             >
-              <label className="flex min-w-0 items-center gap-2">
-                {video && a && (
-                  <input
-                    type="checkbox"
-                    disabled={locked || !valid}
-                    checked={selected.includes(a.account)}
-                    onChange={(e) =>
-                      setSelected(
-                        e.target.checked
-                          ? [...selected, a.account]
-                          : selected.filter((k) => k !== a.account),
-                      )
-                    }
-                  />
-                )}
-                {socialLabels[platform]}{' '}
-                <span className="truncate text-muted-foreground">
-                  {a?.name}
-                </span>
-              </label>
-              {a && video ? (
-                <Badge variant="success">已连接</Badge>
-              ) : writable ? (
-                <Button
-                  size="sm"
-                  variant="outline"
-                  disabled={locked}
-                  onClick={() => {
-                    if (a && !window.confirm(`确认解绑 ${a.name}？`)) return;
-                    action.mutate({
-                      path: a ? 'social/disconnect' : 'social/connect',
-                      body: a ? { platform, account: a.account } : { platform },
-                    });
-                  }}
+              刷新账号
+            </Button>
+          </div>
+          {accounts.isLoading ? (
+            '正在检查账号…'
+          ) : accounts.error ? (
+            <p className="text-destructive">{accounts.error.message}</p>
+          ) : !accounts.data?.configured ? (
+            <Badge variant="warning">
+              尚未配置 Bundle Social，暂不能连接或发布
+            </Badge>
+          ) : null}
+          <div className="divide-y">
+            {socialPlatform.options.map((platform) => {
+              const a = accounts.data?.accounts.find(
+                (item) => item.platform === platform,
+              );
+              return (
+                <div
+                  key={platform}
+                  className="flex min-h-10 items-center justify-between gap-2"
                 >
-                  {a ? '解绑' : '连接账号'}
-                </Button>
-              ) : (
-                <Badge variant={a ? 'success' : 'neutral'}>
-                  {a ? '已连接' : '未连接'}
-                </Badge>
-              )}
+                  <label className="flex min-w-0 items-center gap-2">
+                    {video && a && (
+                      <input
+                        type="checkbox"
+                        disabled={locked || !valid}
+                        checked={selected.includes(a.account)}
+                        onChange={(e) =>
+                          setSelected(
+                            e.target.checked
+                              ? [...selected, a.account]
+                              : selected.filter((k) => k !== a.account),
+                          )
+                        }
+                      />
+                    )}
+                    {socialLabels[platform]}{' '}
+                    <span className="truncate text-muted-foreground">
+                      {a?.name}
+                    </span>
+                  </label>
+                  {a && video ? (
+                    <Badge variant="success">已连接</Badge>
+                  ) : writable ? (
+                    <Button
+                      size="sm"
+                      variant="outline"
+                      disabled={locked}
+                      onClick={() => {
+                        if (a && !window.confirm(`确认解绑 ${a.name}？`))
+                          return;
+                        action.mutate({
+                          path: a ? 'social/disconnect' : 'social/connect',
+                          body: a
+                            ? { platform, account: a.account }
+                            : { platform },
+                        });
+                      }}
+                    >
+                      {a ? '解绑' : '连接账号'}
+                    </Button>
+                  ) : (
+                    <Badge variant={a ? 'success' : 'neutral'}>
+                      {a ? '已连接' : '未连接'}
+                    </Badge>
+                  )}
+                </div>
+              );
+            })}
+            <div className="flex items-center justify-between pt-2">
+              X<Badge variant="neutral">待开放</Badge>
             </div>
-          );
-        })}
-        <div className="flex items-center justify-between pt-2">
-          X<Badge variant="neutral">待开放</Badge>
-        </div>
-      </div>
+          </div>
+        </>
+      )}
       {video &&
         (!valid || !writable ? (
           <p className="text-muted-foreground">
@@ -273,71 +289,112 @@ export function SocialPublishingPanel({
             </div>
           </form>
         ))}
-      <h3 className="border-t pt-3 font-semibold">发布记录</h3>
-      {jobs.error ? (
-        jobs.error.message
-      ) : !records?.length ? (
-        jobs.isLoading ? (
-          '加载中…'
-        ) : (
-          '暂无发布任务'
-        )
-      ) : (
-        <Table>
-          <TableBody>
-            {records.map((j) => (
-              <TableRow key={j.id}>
-                <TableCell className="max-w-44 whitespace-normal break-all">
-                  {socialLabels[j.platform]} · {j.name}
-                  <p className="text-muted-foreground">
-                    {j.title} · {dateTime(j.scheduledAt)}
-                  </p>
-                  {j.error && <p className="text-destructive">{j.error}</p>}
-                </TableCell>
-                <TableCell>
-                  <Badge
-                    variant={
-                      j.status === 'posted'
-                        ? 'success'
-                        : j.status === 'failed'
-                          ? 'danger'
-                          : j.status === 'unknown'
-                            ? 'warning'
-                            : 'info'
-                    }
-                  >
-                    {states[j.status]}
-                  </Badge>
-                  {j.url && (
-                    <a
-                      className="ml-2 text-primary"
-                      href={j.url}
-                      target="_blank"
-                      rel="noreferrer"
-                    >
-                      原帖
-                    </a>
-                  )}
-                  {writable && j.status === 'queued' && (
-                    <Button
-                      size="sm"
-                      variant="ghost"
-                      disabled={action.isPending}
-                      onClick={() =>
-                        action.mutate({
-                          path: 'social/cancel',
-                          body: { id: j.id },
-                        })
-                      }
-                    >
-                      取消
-                    </Button>
-                  )}
-                </TableCell>
-              </TableRow>
-            ))}
-          </TableBody>
-        </Table>
+      {view !== 'accounts' && (
+        <>
+          <h3
+            className={view ? 'font-semibold' : 'border-t pt-3 font-semibold'}
+          >
+            {view === 'queue'
+              ? '发布队列 · 按计划时间排序'
+              : view === 'failed'
+                ? '失败记录 · 最近 100 条'
+                : view === 'history'
+                  ? '发布记录 · 最近 100 条'
+                  : '发布记录'}
+          </h3>
+          {jobs.error ? (
+            jobs.error.message
+          ) : !records?.length ? (
+            jobs.isLoading ? (
+              '加载中…'
+            ) : view === 'failed' ? (
+              '暂无失败记录'
+            ) : view === 'history' ? (
+              '暂无发布记录'
+            ) : (
+              '暂无发布任务'
+            )
+          ) : (
+            <Table>
+              <TableBody>
+                {records.map((j) => (
+                  <TableRow key={j.id}>
+                    <TableCell className="max-w-44 whitespace-normal break-all">
+                      {socialLabels[j.platform]} · {j.name}
+                      <p className="text-muted-foreground">
+                        {j.title} · {dateTime(j.scheduledAt)}
+                      </p>
+                      {j.error && <p className="text-destructive">{j.error}</p>}
+                    </TableCell>
+                    <TableCell>
+                      <Badge
+                        variant={
+                          j.status === 'posted'
+                            ? 'success'
+                            : j.status === 'failed'
+                              ? 'danger'
+                              : j.status === 'unknown'
+                                ? 'warning'
+                                : 'info'
+                        }
+                      >
+                        {states[j.status]}
+                      </Badge>
+                      {j.url && (
+                        <a
+                          className="ml-2 text-primary"
+                          href={j.url}
+                          target="_blank"
+                          rel="noreferrer"
+                        >
+                          原帖
+                        </a>
+                      )}
+                      {writable &&
+                        view === 'failed' &&
+                        j.status === 'failed' && (
+                          <Button
+                            size="sm"
+                            variant="outline"
+                            className="ml-2"
+                            disabled={action.isPending}
+                            onClick={() => {
+                              if (
+                                window.confirm(
+                                  `立即按原设置向 ${socialLabels[j.platform]} · ${j.name} 重试发布《${j.title}》？`,
+                                )
+                              )
+                                action.mutate({
+                                  path: 'social/retry',
+                                  body: { id: j.id },
+                                });
+                            }}
+                          >
+                            重试
+                          </Button>
+                        )}
+                      {writable && j.status === 'queued' && (
+                        <Button
+                          size="sm"
+                          variant="ghost"
+                          disabled={action.isPending}
+                          onClick={() =>
+                            action.mutate({
+                              path: 'social/cancel',
+                              body: { id: j.id },
+                            })
+                          }
+                        >
+                          取消
+                        </Button>
+                      )}
+                    </TableCell>
+                  </TableRow>
+                ))}
+              </TableBody>
+            </Table>
+          )}
+        </>
       )}
     </section>
   );

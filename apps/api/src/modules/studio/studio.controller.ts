@@ -119,9 +119,21 @@ export class StudioController {
     );
     return this.social.cancel(input.product, input.id, req.member.id);
   }
+  @Post('social/retry')
+  @Roles('admin', 'operator')
+  retrySocial(@Body() body: unknown, @Req() req: AuthRequest) {
+    const input = parse(
+      z.strictObject({ product: productId, id: z.uuid() }),
+      body,
+    );
+    return this.social.retry(input.product, input.id, req.member.id);
+  }
   @Get('social/jobs')
-  socialJobs(@Query('product') product?: string) {
-    return this.social.list(parse(productId, product));
+  socialJobs(@Query('product') product?: string, @Query('view') view?: string) {
+    return this.social.list(
+      parse(productId, product),
+      parse(z.enum(['queue', 'history', 'failed']).optional(), view),
+    );
   }
 
   @Post('videos/:id/social-publish')

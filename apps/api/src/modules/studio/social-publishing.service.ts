@@ -8,6 +8,7 @@ import {
 import { and, desc, eq, inArray, sql } from 'drizzle-orm';
 import { growth, studio } from '@guangmo/database';
 import { BundleSocial, BundleError } from '@guangmo/agent';
+import { socialPublish } from '@guangmo/contracts';
 import type {
   SocialPublish,
   SocialPlatform,
@@ -69,9 +70,8 @@ export class SocialPublishingService {
       await tx.insert(teams).values({ product, teamId: id });
       return id;
     });
-    const redirect = new URL('/studio/videos', env.WEB_ORIGIN);
+    const redirect = new URL('/studio/publishing', env.WEB_ORIGIN);
     redirect.searchParams.set('product', product);
-    redirect.searchParams.set('social', 'accounts');
     const portal = await remote((c) =>
       c.portal(teamId, platform, redirect.href),
     );
@@ -188,6 +188,31 @@ export class SocialPublishingService {
       return result;
     });
   }
+  async retry(product: string, id: string, actor: string) {
+    await this.access.require(product, true);
+    const [job] = await this.database.db
+      .select()
+      .from(jobs)
+      .where(
+        and(
+          eq(jobs.product, product),
+          eq(jobs.id, id),
+          eq(jobs.status, 'failed'),
+        ),
+      );
+    if (!job) throw new ConflictException('仅可重试当前产品已失败的任务');
+    const input = socialPublish.safeParse({
+      ...job.content,
+      product,
+      videoId: job.videoId,
+      revisionId: job.revisionId,
+      targets: [{ platform: job.platform, account: job.account }],
+      scheduledAt: null,
+    });
+    if (!input.success)
+      throw new ConflictException('原发布参数已失效，请重新选片');
+    return this.create(job.videoId, input.data, actor);
+  }
   async cancel(product: string, id: string, actorId: string) {
     await this.access.require(product, true);
     return this.database.db.transaction(async (tx) => {
@@ -212,9 +237,9 @@ export class SocialPublishingService {
       return job;
     });
   }
-  async list(product: string) {
+  async list(product: string, view?: 'queue' | 'history' | 'failed') {
     await this.access.require(product);
-    return this.database.db
+    const query = this.database.db
       .select({
         id: jobs.id,
         videoId: jobs.videoId,
@@ -227,8 +252,24 @@ export class SocialPublishingService {
         scheduledAt: jobs.scheduledAt,
       })
       .from(jobs)
-      .where(eq(jobs.product, product))
-      .orderBy(desc(jobs.createdAt))
-      .limit(100);
+      .where(
+        and(
+          eq(jobs.product, product),
+          view === 'queue'
+            ? inArray(jobs.status, [
+                'queued',
+                'uploading',
+                'pending',
+                'unknown',
+              ])
+            : view === 'failed'
+              ? eq(jobs.status, 'failed')
+              : view === 'history'
+                ? inArray(jobs.status, ['posted', 'cancelled', 'failed'])
+                : undefined,
+        ),
+      )
+      .orderBy(view === 'queue' ? jobs.scheduledAt : desc(jobs.createdAt));
+    return view === 'queue' ? query : query.limit(100);
   }
 }

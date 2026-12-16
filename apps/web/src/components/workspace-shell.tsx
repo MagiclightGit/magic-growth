@@ -21,6 +21,7 @@ import {
   Moon,
   Package,
   Search,
+  Send,
   Settings,
   SlidersHorizontal,
   Sun,
@@ -76,6 +77,7 @@ const navGroups: NavGroup[] = [
     title: '社媒视频',
     items: [
       { path: '/studio/videos', label: '视频库', icon: Film },
+      { path: '/studio/publishing', label: '发布中心', icon: Send },
       { path: '/studio/clones', label: '爆款复刻', icon: Copy },
       { path: '/studio/ideas', label: '灵感库', icon: Lightbulb },
       { path: '/studio/templates', label: '套路与模板', icon: Layers },
