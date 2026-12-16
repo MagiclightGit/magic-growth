@@ -125,7 +125,7 @@ export class BundleSocial {
     return this.request(z.object({ id, teamId: z.literal(teamId) }), 'post/', {
       teamId,
       referenceKey,
-      title: content.title,
+      title: platform === 'YOUTUBE' ? content.title : referenceKey,
       postDate: new Date().toISOString(),
       status: 'SCHEDULED',
       socialAccountTypes: [socialPlatform.parse(platform)],
@@ -164,7 +164,7 @@ export function socialPayload(
   const common = {
     ...(c.coverUrl ? { thumbnail: c.coverUrl } : {}),
     uploadIds,
-    text: c.caption || c.title,
+    text: c.caption,
     isAiGenerated: c.synthetic,
   };
   switch (platform) {

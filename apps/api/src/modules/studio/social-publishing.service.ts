@@ -154,6 +154,7 @@ export class SocialPublishingService {
         nextAt: scheduledAt,
         content: {
           ...content,
+          title: target.platform === 'YOUTUBE' ? content.title : '',
           caption: captions?.[target.platform] || content.caption,
         },
         actor,
@@ -248,7 +249,7 @@ export class SocialPublishingService {
         id: jobs.id,
         videoId: jobs.videoId,
         name: jobs.name,
-        title: sql<string>`${jobs.content}->>'title'`,
+        title: sql<string>`coalesce(nullif(${jobs.content}->>'title', ''),left(${jobs.content}->>'caption', 60))`,
         platform: jobs.platform,
         status: jobs.status,
         error: jobs.error,

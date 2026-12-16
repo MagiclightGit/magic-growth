@@ -70,6 +70,50 @@ it('rejects X, duplicate destinations and client-specified teams', () => {
       false,
     );
 });
+it('requires a public title only for YouTube, including mixed posts', () => {
+  const youtube = { ...target, platform: 'YOUTUBE' };
+  expect(
+    socialPublish.safeParse({ ...request, title: undefined }).success,
+  ).toBe(true);
+  expect(
+    socialPublish.safeParse({
+      ...request,
+      title: '  ',
+      targets: [target, youtube],
+    }).success,
+  ).toBe(false);
+  expect(
+    socialPublish.safeParse({ ...request, caption: '', targets: [youtube] })
+      .success,
+  ).toBe(true);
+  expect(
+    socialPublish.safeParse({
+      ...request,
+      caption: ' ',
+      targets: [target, youtube],
+    }).success,
+  ).toBe(false);
+  expect(
+    socialPublish.safeParse({
+      ...request,
+      caption: '',
+      captions: { FACEBOOK: 'Reel #tag' },
+      targets: [target, youtube],
+    }).success,
+  ).toBe(true);
+});
+it('does not substitute a title for a missing caption', () => {
+  for (const platform of ['INSTAGRAM', 'FACEBOOK', 'TIKTOK'] as const) {
+    expect(
+      socialPayload(platform, { ...content, caption: '' }, 'id').text,
+    ).toBe('');
+    expect(socialPayload(platform, content, 'id').text).toBe(content.caption);
+  }
+  expect(socialPayload('YOUTUBE', content, 'id')).toMatchObject({
+    text: content.title,
+    description: content.caption,
+  });
+});
 it('uses video formats and explicit privacy', () => {
   for (const platform of ['INSTAGRAM', 'FACEBOOK'] as const)
     expect(socialPayload(platform, content, 'id')).toMatchObject({

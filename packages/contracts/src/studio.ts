@@ -774,7 +774,7 @@ export const socialPublish = z
     product: productId,
     videoId: z.uuid(),
     revisionId: z.uuid(),
-    title: z.string().trim().min(1).max(100),
+    title: z.string().trim().max(100).default(''),
     caption: z.string().trim().max(2000),
     captions: z
       .partialRecord(socialPlatform, z.string().trim().max(2000))
@@ -797,6 +797,24 @@ export const socialPublish = z
         'FOLLOWER_OF_CREATOR',
       ])
       .nullable(),
+  })
+  .superRefine((v, ctx) => {
+    for (const { platform } of v.targets) {
+      if (platform === 'YOUTUBE') {
+        if (!v.title)
+          ctx.addIssue({
+            code: 'custom',
+            path: ['title'],
+            message: '请填写 YouTube 标题',
+          });
+      } else if (!v.captions?.[platform] && !v.caption) {
+        ctx.addIssue({
+          code: 'custom',
+          path: ['caption'],
+          message: `请填写通用文案或 ${socialLabels[platform]} 文案`,
+        });
+      }
+    }
   })
   .refine(
     (v) =>

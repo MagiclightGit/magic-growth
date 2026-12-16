@@ -273,8 +273,8 @@ function Composer({ product, onQueued }: Props) {
           )}
           {!video && source !== 'library' && (
             <Input
-              aria-label="视频名称"
-              placeholder="视频名称"
+              aria-label="视频名称（仅内部使用）"
+              placeholder="视频名称（仅内部使用）"
               value={title}
               maxLength={100}
               disabled={busy}

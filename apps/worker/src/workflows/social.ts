@@ -93,6 +93,8 @@ async function execute(
     }
   }
   let submitting = false;
+  if (job.platform !== 'YOUTUBE' && !job.content.caption.trim())
+    return save('failed', '缺少发布文案，请补充文案后重新提交');
   try {
     const url = await source(db, job);
     if (!url?.startsWith('https://'))

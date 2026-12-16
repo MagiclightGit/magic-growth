@@ -99,6 +99,7 @@ export function SocialPublishingPanel({
     .map(({ platform, account }) => ({ platform, account }));
   const has = (platform: string) =>
     targets.some((t) => t.platform === platform);
+  const captionTargets = targets.filter((t) => t.platform !== 'YOUTUBE');
   const field = 'h-8 max-w-full rounded-md border bg-background px-2 text-xs';
   return (
     <section className="min-w-0 space-y-3 rounded-lg border bg-card p-3 text-xs">
@@ -202,13 +203,24 @@ export function SocialPublishingPanel({
               e.preventDefault();
               const f = new FormData(e.currentTarget);
               const time = String(f.get('when') || '');
+              if (has('YOUTUBE') && !String(f.get('title') ?? '').trim())
+                return toast.error('请填写 YouTube 标题');
+              if (!String(f.get('caption') ?? '').trim()) {
+                const missing = captionTargets.filter(
+                  (t) => !String(f.get(t.platform) ?? '').trim(),
+                );
+                if (missing.length)
+                  return toast.error(
+                    `请填写通用文案或 ${missing.map((t) => socialLabels[t.platform]).join('、')} 文案`,
+                  );
+              }
               action.mutate({
                 path: `videos/${video.id}/social-publish`,
                 body: {
                   videoId: video.id,
                   revisionId: video.currentRevisionId,
                   targets,
-                  title: f.get('title'),
+                  title: f.get('title') ?? undefined,
                   caption: f.get('caption'),
                   captions: Object.fromEntries(
                     targets.map(({ platform }) => [
@@ -229,24 +241,20 @@ export function SocialPublishingPanel({
               });
             }}
           >
-            <Input
-              name="title"
-              aria-label="发布标题"
-              defaultValue={video.title.slice(0, 100)}
-              required
-              maxLength={100}
-            />
-            <Textarea
-              name="caption"
-              maxLength={2000}
-              placeholder="通用文案和 #话题（YouTube 用作描述）"
-            />
-            {targets.length > 0 && (
+            <label className="block space-y-1">
+              通用文案和 #话题
+              <Textarea
+                name="caption"
+                maxLength={2000}
+                placeholder="填写发布文案，可直接粘贴多行内容和 #话题"
+              />
+            </label>
+            {captionTargets.length > 0 && (
               <details>
                 <summary className="cursor-pointer py-1 text-primary">
                   按平台设置文案和 #话题
                 </summary>
-                {targets.map(({ platform }) => (
+                {captionTargets.map(({ platform }) => (
                   <label key={platform} className="block space-y-1 py-1">
                     {socialLabels[platform]}
                     <Textarea
@@ -257,6 +265,27 @@ export function SocialPublishingPanel({
                   </label>
                 ))}
               </details>
+            )}
+            {has('YOUTUBE') && (
+              <>
+                <label className="block space-y-1">
+                  YouTube 标题（必填）
+                  <Input
+                    name="title"
+                    placeholder="请输入 YouTube 视频标题"
+                    required
+                    maxLength={100}
+                  />
+                </label>
+                <label className="block space-y-1">
+                  YouTube 描述（可选）
+                  <Textarea
+                    name="YOUTUBE"
+                    maxLength={2000}
+                    placeholder="留空使用通用文案"
+                  />
+                </label>
+              </>
             )}
             <div className="flex flex-wrap gap-2">
               {has('YOUTUBE') && (
