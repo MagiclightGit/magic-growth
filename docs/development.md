@@ -269,3 +269,9 @@ pnpm feishu:intake -- reply --message-id <om_xxx> --markdown "已提交 PR，待
 选择具体产品 → 爆款复刻 → 视频改编。管理员或获授权的 operator 可上传一条原片（上限 60 MB，另受模型限制），填写提示词并确认使用专属账号积分；viewer 只读。模型及输出选项取自该 MagicLight 连接的 `/api/toolbox/config`。不支持的模型不展示，不预估积分；账号需要有工具箱权限和余额。原片放在产品独立的 CDN 路径下。复用原片与提示词会创建新的付费任务。
 
 复用 `studio_clone_runs`，`remoteTaskId` 用 `v2v:<配置版本>:<请求 UUID>` 标识工作流，`generationTaskId` 保存工具箱记录 ID。Worker 复查权限后调用 `/api/animated-image/create`，通过 `/api/animated-image/query` 按 ID 查单，核对源视频后事务入库。提交结果不确定时不自动重发，先到工具箱核实。该模式不生成分镜、不套用分镜质检，不会自动发布。原有拆解任务继续走 video-clone。
+
+### 爆款复刻 · TikTok 原片导入
+
+在 `/studio/clones` 顶部点「导入 TikTok」，或直接进入「视频改编」中的 TikTok 链接导入。管理员或当前产品已授权的 operator 粘贴有权使用的公开单条视频 HTTPS 链接，填写起点和截取上限（整数秒，最多 60 秒）。导入不触发生成、发布或扣除生成积分。导入后在对应表单预览，确认后再单独提交。可在两个表单的「最近导入」复用本产品最近 10 条记录。
+
+`POST /api/studio/tiktok-imports` 持久化任务，`GET` 同路径按 product 和可选 id 查询。相同产品、规范化链接和截取参数去重，每产品最多 4 个未完成任务。Worker 单进程串行取任务，执行及转存前复核权限，运行超 10 分钟按中断处理，失败可手动重试。依赖数据库迁移 0044、已连接的 MagicLight 专属账号和带 `/opt/media/tiktok.py` 的生产 Worker 镜像；裸机开发缺少工具时任务会失败。不可访问或不支持的链接请改用本地上传。切勿对生产库运行测试脚本。

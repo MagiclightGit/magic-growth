@@ -634,3 +634,33 @@ export const socialJobs = pgTable(
       .where(sql`${t.status} not in ('failed','cancelled')`),
   ],
 );
+
+export const tiktokImports = pgTable(
+  'studio_tiktok_imports',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    product: text('product')
+      .notNull()
+      .references(() => products.id),
+    createdBy: text('created_by').notNull(),
+    link: text('link').notNull(),
+    start: integer('start_sec').notNull(),
+    seconds: integer('seconds').notNull(),
+    status: text('status')
+      .$type<import('@guangmo/contracts').TikTokTask['status']>()
+      .notNull()
+      .default('queued'),
+    clip: jsonb('clip').$type<import('@guangmo/contracts').ImportedClip>(),
+    error: text('error'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+    updatedAt: timestamp('updated_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    uniqueIndex('studio_tiktok_clip').on(t.product, t.link, t.start, t.seconds),
+    index('studio_tiktok_pending').on(t.status, t.updatedAt),
+  ],
+);

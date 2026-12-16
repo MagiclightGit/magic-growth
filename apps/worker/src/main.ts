@@ -1,3 +1,4 @@
+import { pollTikTok } from './workflows/tiktok-import.js';
 import { reconcileSocial } from './workflows/social.js';
 import { reconcileOutreach } from './workflows/outreach.js';
 import { reconcileCreatorDiscovery } from './workflows/creator-discovery.js';
@@ -507,6 +508,14 @@ const socialTimer = setInterval(() => {
     console.error('Social reconciliation failed'),
   );
 }, 15000);
+let importTick: Promise<void> | undefined;
+const importTimer = setInterval(() => {
+  importTick ??= pollTikTok(db, env.BETTER_AUTH_SECRET)
+    .catch(() => console.error('TikTok import worker failed'))
+    .finally(() => {
+      importTick = undefined;
+    });
+}, 4000);
 const studioTimer = setInterval(pollStudio, 15000);
 pollStudio();
 console.log('Guangmo research worker started.');
@@ -516,10 +525,12 @@ async function shutdown() {
   clearInterval(discoveryTimer);
   clearInterval(verificationTimer);
   clearInterval(studioTimer);
+  clearInterval(importTimer);
   clearInterval(socialTimer);
   await outreachTick;
   await discoveryTick;
   await verificationTick;
+  await importTick;
   await studioTick;
   await worker.close();
   await queue.close();

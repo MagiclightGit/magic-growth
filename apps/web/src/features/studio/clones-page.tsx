@@ -1,3 +1,4 @@
+import { TikTokImport } from './tiktok-import';
 import {
   useMemo,
   useRef,
@@ -16,6 +17,7 @@ import {
   ImagePlus,
   Layers,
   Loader2,
+  Link2,
   Plus,
   RefreshCw,
   Save,
@@ -230,7 +232,7 @@ export default function StudioClonesPage() {
     <div className="min-w-0 space-y-3">
       <PageHeading
         title="爆款视频复刻"
-        description="让 AI 拆解分镜再复刻，或直接用提示词改编原片。生成结果自动存入当前产品的视频库。"
+        description="AI 拆解复刻和视频改编均支持导入 TikTok 链接或上传原片。成片自动存入当前产品的视频库。"
         action={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" size="sm" asChild>
@@ -245,6 +247,24 @@ export default function StudioClonesPage() {
                 视频库
               </Link>
             </Button>
+            {writable && (
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={!product}
+                onClick={() => {
+                  if (effectiveMode !== 'remix') setMode('create');
+                  requestAnimationFrame(() => {
+                    const input = document.getElementById('tiktok-link');
+                    input?.scrollIntoView({ block: 'center' });
+                    input?.focus();
+                  });
+                }}
+              >
+                <Link2 />
+                导入 TikTok
+              </Button>
+            )}
             {writable && (
               <Button
                 size="sm"
@@ -410,6 +430,7 @@ export default function StudioClonesPage() {
               />
             ) : effectiveMode === 'create' ? (
               <CreateCloneForm
+                key={product}
                 product={product}
                 writable={writable}
                 mlConnected={mlConnected}
@@ -486,6 +507,7 @@ function CreateCloneForm({
   const [productImages, setProductImages] = useState<StudioCloneProductImage[]>(
     [],
   );
+  const [localRevision, setLocalRevision] = useState(0);
   const [uploadingVideo, setUploadingVideo] = useState(false);
   const [uploadingImage, setUploadingImage] = useState(false);
 
@@ -541,6 +563,7 @@ function CreateCloneForm({
       toast.error('上传视频不能超过 60 MB，建议先压缩到 720p / 60 秒内');
       return;
     }
+    setLocalRevision((r) => r + 1);
     setUploadingVideo(true);
     try {
       const [metaDuration, uploaded] = await Promise.all([
@@ -607,7 +630,7 @@ function CreateCloneForm({
         <div>
           <h2 className="text-sm font-semibold">新建爆款视频复刻</h2>
           <p className="text-xs text-muted-foreground">
-            上传一条 ≤ 60 秒的高表现短视频，AI
+            导入 TikTok 视频或上传本地原片，AI
             会自动拆解爆点、分镜框架、所需资产和生成提示词。
           </p>
         </div>
@@ -652,13 +675,29 @@ function CreateCloneForm({
           </Button>
         </div>
 
+        {writable && (
+          <TikTokImport
+            key={localRevision}
+            product={product}
+            disabled={!mlConnected || uploadingVideo || create.isPending}
+            onSelect={(clip) => {
+              setSourceVideoUrl(clip?.url ?? '');
+              setDurationSec(clip?.duration);
+              setTrimStartSec('0');
+              setTrimEndSec(String(clip?.duration ?? 15));
+            }}
+          />
+        )}
         <label className="grid gap-1 text-xs">
           <span className="text-muted-foreground">
             或直接粘贴已上传的 MagicLight CDN 视频链接
           </span>
           <Input
             value={sourceVideoUrl}
-            onChange={(e) => setSourceVideoUrl(e.target.value)}
+            onChange={(e) => {
+              setLocalRevision((r) => r + 1);
+              setSourceVideoUrl(e.target.value);
+            }}
             placeholder="https://cdn2-static.magiclight.ai/video-clone/..."
             required
             className="h-8 font-mono text-xs"
@@ -679,7 +718,7 @@ function CreateCloneForm({
             <Input
               type="number"
               min={0}
-              step="0.1"
+              step="0.01"
               value={trimStartSec}
               onChange={(e) => setTrimStartSec(e.target.value)}
               className="h-8 text-xs tabular-nums"
@@ -691,7 +730,7 @@ function CreateCloneForm({
               type="number"
               min={1}
               max={60}
-              step="0.1"
+              step="0.01"
               value={trimEndSec}
               onChange={(e) => setTrimEndSec(e.target.value)}
               className="h-8 text-xs tabular-nums"

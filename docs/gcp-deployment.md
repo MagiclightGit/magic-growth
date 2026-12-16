@@ -129,4 +129,4 @@ docker run --rm --read-only --tmpfs /tmp:size=256m --cap-drop ALL \
   --max-filesize 100M --retries 1 --print after_move:duration -o '/tmp/video.%(ext)s' -- "$VIDEO_URL"
 ```
 
-不要将该命令直接暴露给用户。运营端导入仍需独立的网络出口限制、产品权限校验、任务持久化与素材转存。
+运营端不直接执行以上命令。Worker 使用 `deploy/tiktok.py`，仅接受 TikTok 单条视频，限制目标地址、临时文件大小、下载及转码时间；子进程不继承应用凭据。MP4 原片下载上限 100 MiB，截取后标准化为 H.264 / 30 fps，产物最多 60 MiB，转存至产品对应的 MagicLight CDN 目录。任务完成清理临时文件。

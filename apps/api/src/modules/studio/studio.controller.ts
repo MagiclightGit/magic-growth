@@ -16,6 +16,7 @@ import { z } from 'zod';
 import {
   magicLightConnectionInput,
   videoRemixInput,
+  tiktokImportInput,
   manualVideoInput,
   productId,
   studioCloneCreateInput,
@@ -503,6 +504,22 @@ export class StudioController {
   }
 
   // Viral Video Clone Workflow (MagicLight video-clone)
+  @Post('tiktok-imports')
+  @Roles('admin', 'operator')
+  importTikTok(@Body() body: unknown, @Req() req: AuthRequest) {
+    return this.clones.importTikTok(
+      parse(tiktokImportInput, body),
+      req.member.id,
+    );
+  }
+  @Get('tiktok-imports')
+  @Roles('admin', 'operator')
+  listTikTok(@Query('product') product: string, @Query('id') id?: string) {
+    return this.clones.listTikTok(
+      parse(productId, product),
+      parse(z.uuid().optional(), id),
+    );
+  }
   @Get('remix/config')
   @Roles('admin', 'operator')
   remixConfig(@Query('product') product: string) {

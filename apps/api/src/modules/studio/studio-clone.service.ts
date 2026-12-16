@@ -5,9 +5,13 @@ import {
   Injectable,
   NotFoundException,
 } from '@nestjs/common';
-import { and, desc, eq } from 'drizzle-orm';
+import { and, desc, eq, sql, inArray } from 'drizzle-orm';
 import { growth, studio } from '@guangmo/database';
-import { remixIssue, type VideoRemixInput } from '@guangmo/contracts';
+import {
+  remixIssue,
+  type TikTokInput,
+  type VideoRemixInput,
+} from '@guangmo/contracts';
 import { getRemixConfig } from '@guangmo/agent';
 import type {
   StudioCategory,
@@ -32,6 +36,13 @@ import { ProductAccess } from '../products/product-access.service.js';
 import { MagicLightService } from './magiclight.service.js';
 import { StudioTemplatesService } from './studio-templates.service.js';
 
+function decodeURIComponentSafe(path: string) {
+  try {
+    return decodeURIComponent(path);
+  } catch {
+    throw new BadRequestException('原片链接无效');
+  }
+}
 const ALLOWED_VIDEO_EXTS = new Set(['mp4', 'mov', 'webm', 'm4v']);
 const ALLOWED_IMAGE_EXTS = new Set(['png', 'jpg', 'jpeg', 'webp']);
 
@@ -204,6 +215,72 @@ export class StudioCloneService {
     );
   }
 
+  async listTikTok(product: string, id?: string) {
+    await this.access.require(product, true);
+    const t = studio.tiktokImports;
+    return this.database.db
+      .select({
+        id: t.id,
+        product: t.product,
+        link: t.link,
+        start: t.start,
+        seconds: t.seconds,
+        status: t.status,
+        clip: t.clip,
+        error: t.error,
+      })
+      .from(t)
+      .where(and(eq(t.product, product), id ? eq(t.id, id) : undefined))
+      .orderBy(desc(t.updatedAt))
+      .limit(10);
+  }
+  async importTikTok(input: TikTokInput, actor: string) {
+    await this.access.require(input.product, true);
+    const t = studio.tiktokImports;
+    return this.database.db.transaction(async (tx) => {
+      await tx.execute(
+        sql`select pg_advisory_xact_lock(hashtextextended(${`tiktok:${input.product}`},0))`,
+      );
+      const [old] = await tx
+        .select()
+        .from(t)
+        .where(
+          and(
+            eq(t.product, input.product),
+            eq(t.link, input.link),
+            eq(t.start, input.start),
+            eq(t.seconds, input.seconds),
+          ),
+        );
+      if (old && old.status !== 'failed') return { id: old.id };
+      const active = await tx
+        .select({ id: t.id })
+        .from(t)
+        .where(
+          and(
+            eq(t.product, input.product),
+            inArray(t.status, ['queued', 'running']),
+          ),
+        )
+        .limit(4);
+      if (active.length >= 4)
+        throw new ConflictException('当前产品有 4 个视频正在导入，请稍后再试');
+      const [row] = await tx
+        .insert(t)
+        .values({ ...input, createdBy: actor })
+        .onConflictDoUpdate({
+          target: [t.product, t.link, t.start, t.seconds],
+          set: {
+            status: 'queued',
+            error: null,
+            createdBy: actor,
+            updatedAt: new Date(),
+          },
+        })
+        .returning({ id: t.id });
+      return row!;
+    });
+  }
   async remixConfig(product: string) {
     await this.access.require(product, true);
     return this.magicLight.withSession((s) =>
@@ -295,6 +372,14 @@ export class StudioCloneService {
   ): Promise<StudioCloneRun> {
     await this.access.require(input.product, true);
     const { product, ...payload } = input;
+    const path = decodeURIComponentSafe(
+      new URL(payload.sourceVideoUrl).pathname,
+    );
+    if (
+      path.includes('/video-clone/remix/') &&
+      !path.startsWith(`/video-clone/remix/${product}/`)
+    )
+      throw new BadRequestException('请选择当前产品的原片');
 
     const remote = await this.magicLight.withSession((session) =>
       createMagicLightClone(session.baseUrl, session.accessToken, payload),

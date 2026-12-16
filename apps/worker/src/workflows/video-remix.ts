@@ -38,21 +38,11 @@ export async function reconcileRemix(
       if (age > 180000) await fail(uncertain, 'unknown');
       return;
     }
-    const { products: p, productMembers: m } = catalog;
-    const u = auth.user;
-    const [authorized] = await db
-      .select({ id: u.id })
-      .from(u)
-      .innerJoin(p, eq(p.id, row.product))
-      .leftJoin(m, and(eq(m.productId, p.id), eq(m.userId, u.id)))
-      .where(
-        and(
-          eq(u.id, row.createdBy ?? ''),
-          eq(u.disabled, false),
-          eq(p.archived, false),
-          sql`(${u.role}='admin' or (${u.role}='operator' and ${m.userId} is not null))`,
-        ),
-      );
+    const authorized = await canOperateStudio(
+      db,
+      row.product,
+      row.createdBy ?? '',
+    );
     if (!authorized) return fail('产品授权已失效，未提交生成');
     const input = videoRemixInput.safeParse({
       requestId: row.id,
@@ -170,4 +160,27 @@ export async function reconcileRemix(
       .set({ videoId: video!.id })
       .where(eq(runs.id, row.id));
   });
+}
+
+export async function canOperateStudio(
+  db: Database,
+  product: string,
+  actor: string,
+) {
+  const { products: p, productMembers: m } = catalog;
+  const u = auth.user;
+  const [authorized] = await db
+    .select({ id: u.id })
+    .from(u)
+    .innerJoin(p, eq(p.id, product))
+    .leftJoin(m, and(eq(m.productId, p.id), eq(m.userId, u.id)))
+    .where(
+      and(
+        eq(u.id, actor),
+        eq(u.disabled, false),
+        eq(p.archived, false),
+        sql`(${u.role}='admin' or (${u.role}='operator' and ${m.userId} is not null))`,
+      ),
+    );
+  return !!authorized;
 }

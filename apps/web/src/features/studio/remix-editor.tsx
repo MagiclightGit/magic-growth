@@ -1,3 +1,4 @@
+import { TikTokImport } from './tiktok-import';
 import { useState } from 'react';
 import { Link } from 'react-router';
 import { useMutation, useQuery } from '@tanstack/react-query';
@@ -124,6 +125,7 @@ function Editor({
   reuse,
   onCreated,
 }: Props & { config: RemixConfig }) {
+  const [localRevision, setLocalRevision] = useState(0);
   const [requestId] = useState(() => crypto.randomUUID());
   const [source, setSource] = useState<Source | undefined>(
     reuse?.durationSec
@@ -236,8 +238,24 @@ function Editor({
     <fieldset disabled={busy} className="min-w-0 space-y-4">
       <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
         <div className="min-w-0 space-y-2">
+          <TikTokImport
+            key={localRevision}
+            product={product}
+            disabled={busy}
+            maxSeconds={Math.min(
+              60,
+              v.maxDuration ?? 60,
+              v.maxTotalDuration ?? 60,
+            )}
+            onSelect={(clip) => {
+              setSource(clip);
+              upload.reset();
+              if (clip && !title.trim())
+                setTitle(`TikTok 改编 · ${clip.duration} 秒`);
+            }}
+          />
           <label className="block space-y-2 font-medium">
-            原片
+            或上传本地原片
             <Input
               type="file"
               accept={extensions.map((x) => '.' + x).join(',')}
@@ -246,6 +264,7 @@ function Editor({
                 e.target.value = '';
                 if (f) {
                   setSource(undefined);
+                  setLocalRevision((r) => r + 1);
                   upload.mutate(f);
                 }
               }}

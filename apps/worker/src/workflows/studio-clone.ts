@@ -17,11 +17,11 @@ import {
 const CONNECTION_ID = 'default';
 const TOKEN_REFRESH_BUFFER_MS = 2 * 60_000;
 
-async function getWorkerMagicLightSession(
+export async function getWorkerMagicLightSession(
   db: Database,
   secret: string,
   forceRefresh = false,
-): Promise<{ baseUrl: string; accessToken: string } | null> {
+) {
   return db.transaction(async (tx) => {
     await tx.execute(
       sql`select pg_advisory_xact_lock(hashtextextended('studio-magiclight-token', 0))`,
@@ -45,7 +45,12 @@ async function getWorkerMagicLightSession(
       creds.accessToken &&
       expiresMs - Date.now() > TOKEN_REFRESH_BUFFER_MS
     ) {
-      return { baseUrl: row.baseUrl, accessToken: creds.accessToken };
+      return {
+        baseUrl: row.baseUrl,
+        region: row.region,
+        cdnHost: row.cdnHost,
+        accessToken: creds.accessToken,
+      };
     }
 
     try {
@@ -71,7 +76,12 @@ async function getWorkerMagicLightSession(
           updatedAt: new Date(),
         })
         .where(eq(studio.studioMagiclightConnections.id, CONNECTION_ID));
-      return { baseUrl: row.baseUrl, accessToken: refreshed.accessToken };
+      return {
+        baseUrl: row.baseUrl,
+        region: row.region,
+        cdnHost: row.cdnHost,
+        accessToken: refreshed.accessToken,
+      };
     } catch (error) {
       await tx
         .update(studio.studioMagiclightConnections)

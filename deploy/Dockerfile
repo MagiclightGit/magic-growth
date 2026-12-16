@@ -44,6 +44,7 @@ USER node
 RUN yt-dlp --version && ffmpeg -version && ffprobe -version
 
 FROM media-tools AS worker
+COPY deploy/tiktok.py /opt/media/tiktok.py
 USER root
 ENV NODE_ENV=production
 WORKDIR /app

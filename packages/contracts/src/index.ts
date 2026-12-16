@@ -313,3 +313,4 @@ export * from './studio.js';
 export * from './studio-clone.js';
 export * from './video-remix.js';
 export * from './feedback.js';
+export * from './tiktok-import.js';
