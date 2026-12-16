@@ -1,3 +1,5 @@
+import { sql } from 'drizzle-orm';
+import type { SocialPlatform, SocialPublish } from '@guangmo/contracts';
 import {
   boolean,
   doublePrecision,
@@ -578,5 +580,57 @@ export const studioCloneRuns = pgTable(
   (t) => [
     index('studio_clone_runs_product_idx').on(t.product, t.createdAt),
     index('studio_clone_runs_status_idx').on(t.runStatus, t.generationStatus),
+  ],
+);
+
+export const socialTeams = pgTable('studio_social_teams', {
+  product: text('product')
+    .primaryKey()
+    .references(() => products.id),
+  teamId: text('team_id').notNull().unique(),
+});
+export const socialJobs = pgTable(
+  'studio_social_jobs',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    product: text('product')
+      .notNull()
+      .references(() => socialTeams.product),
+    videoId: uuid('video_id')
+      .notNull()
+      .references(() => studioVideos.id, { onDelete: 'cascade' }),
+    revisionId: uuid('revision_id')
+      .notNull()
+      .references(() => studioVideoRevisions.id, { onDelete: 'cascade' }),
+    actor: text('actor')
+      .notNull()
+      .references(() => user.id),
+    platform: text('platform').$type<SocialPlatform>().notNull(),
+    account: text('account').notNull(),
+    name: text('name').notNull(),
+    content: jsonb('content')
+      .$type<
+        Omit<
+          SocialPublish,
+          'product' | 'targets' | 'videoId' | 'revisionId' | 'scheduledAt'
+        >
+      >()
+      .notNull(),
+    scheduledAt: timestamp('scheduled_at', { withTimezone: true }).notNull(),
+    nextAt: timestamp('next_at', { withTimezone: true }).notNull(),
+    status: text('status').notNull().default('queued'),
+    postId: text('post_id'),
+    url: text('url'),
+    error: text('error'),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (t) => [
+    index('social_due').on(t.status, t.nextAt),
+    index('social_product').on(t.product, t.createdAt),
+    uniqueIndex('social_once')
+      .on(t.revisionId, t.platform, t.account)
+      .where(sql`${t.status} not in ('failed','cancelled')`),
   ],
 );

@@ -47,6 +47,7 @@ import {
   PageHeading,
 } from '@/components/page-state';
 import { cn } from '@/lib/utils';
+import { SocialPublishingPanel } from './social-publishing-panel';
 
 const editorialTabs: { value: string; label: string }[] = [
   { value: 'unprocessed', label: '未处理' },
@@ -157,6 +158,13 @@ export default function StudioVideosPage() {
     );
   };
 
+  const setFilterSocial = (open: boolean) =>
+    setParams((prev) => {
+      const next = new URLSearchParams(prev);
+      if (open) next.set('social', 'accounts');
+      else next.delete('social');
+      return next;
+    });
   const setSelectedVideo = (id: string | null) => {
     setParams((current) => {
       const next = new URLSearchParams(current);
@@ -173,6 +181,28 @@ export default function StudioVideosPage() {
         description="查看系统按规则生成的社媒短视频成片，支持分镜定位、自然语言提修改、选用与发布效果回填。"
         action={
           <div className="flex flex-wrap gap-2">
+            <Button size="sm" onClick={() => setFilterSocial(true)}>
+              社媒账号与发布
+            </Button>
+            <Dialog open={params.has('social')} onOpenChange={setFilterSocial}>
+              <DialogContent className="max-h-[90svh] overflow-y-auto sm:max-w-2xl">
+                <DialogHeader>
+                  <DialogTitle>社媒账号与发布</DialogTitle>
+                  <DialogDescription>
+                    在视频详情中选择账号，立即发布或设置排期。
+                  </DialogDescription>
+                </DialogHeader>
+                {product ? (
+                  <SocialPublishingPanel
+                    key={product}
+                    product={product}
+                    writable={writable}
+                  />
+                ) : (
+                  <p className="text-sm">请先在顶部选择一个产品。</p>
+                )}
+              </DialogContent>
+            </Dialog>
             <Button
               variant="outline"
               size="sm"
@@ -549,6 +579,7 @@ function VideoDetailDialog({
   onClose: () => void;
   onChanged: () => void;
 }) {
+  const { product } = useProducts();
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const [activeRevId, setActiveRevId] = useState<string>('');
   const [editRequest, setEditRequest] = useState('');
@@ -657,6 +688,17 @@ function VideoDetailDialog({
                 {studioAngleLabels[video.angle]} · 事实版本 v{video.factVersion}
               </DialogDescription>
             </DialogHeader>
+
+            <SocialPublishingPanel
+              key={activeRev?.id ?? video.id}
+              product={video.product}
+              video={video}
+              writable={
+                writable &&
+                activeRev?.id === video.currentRevisionId &&
+                (!product || product === video.product)
+              }
+            />
 
             {video.factStale && (
               <div

@@ -28,6 +28,9 @@ import {
   studioObservationInput,
   studioOriginSchema,
   studioPublicationInput,
+  socialPlatform,
+  socialTarget,
+  socialPublish,
   studioRuleDraftInput,
   studioRuleSaveInput,
   studioTemplateInput,
@@ -44,6 +47,7 @@ import { StudioRulesService } from './studio-rules.service.js';
 import { StudioTemplatesService } from './studio-templates.service.js';
 import { StudioIdeasService } from './studio-ideas.service.js';
 import { StudioVideosService } from './studio-videos.service.js';
+import { SocialPublishingService } from './social-publishing.service.js';
 
 @Controller('studio')
 export class StudioController {
@@ -55,6 +59,8 @@ export class StudioController {
     private readonly templates: StudioTemplatesService,
     @Inject(StudioIdeasService) private readonly ideas: StudioIdeasService,
     @Inject(StudioVideosService) private readonly videos: StudioVideosService,
+    @Inject(SocialPublishingService)
+    private readonly social: SocialPublishingService,
   ) {}
 
   // Summary & Jobs
@@ -81,6 +87,55 @@ export class StudioController {
   @Roles('admin', 'operator')
   retryJob(@Param('id') id: string, @Req() req: AuthRequest) {
     return this.videos.retryJob(parse(z.uuid(), id), req.member.id);
+  }
+
+  @Get('social/accounts')
+  socialAccounts(@Query('product') product?: string) {
+    return this.social.accounts(parse(productId, product));
+  }
+
+  @Post('social/connect')
+  @Roles('admin', 'operator')
+  connectSocial(@Body() body: unknown, @Req() req: AuthRequest) {
+    const input = parse(
+      z.strictObject({ product: productId, platform: socialPlatform }),
+      body,
+    );
+    return this.social.connect(input.product, req.member.id, input.platform);
+  }
+
+  @Post('social/disconnect')
+  @Roles('admin', 'operator')
+  disconnectSocial(@Body() body: unknown, @Req() req: AuthRequest) {
+    const input = parse(socialTarget.extend({ product: productId }), body);
+    return this.social.disconnect(input.product, input, req.member.id);
+  }
+  @Post('social/cancel')
+  @Roles('admin', 'operator')
+  cancelSocial(@Body() body: unknown, @Req() req: AuthRequest) {
+    const input = parse(
+      z.strictObject({ product: productId, id: z.uuid() }),
+      body,
+    );
+    return this.social.cancel(input.product, input.id, req.member.id);
+  }
+  @Get('social/jobs')
+  socialJobs(@Query('product') product?: string) {
+    return this.social.list(parse(productId, product));
+  }
+
+  @Post('videos/:id/social-publish')
+  @Roles('admin', 'operator')
+  publishSocial(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: AuthRequest,
+  ) {
+    return this.social.create(
+      parse(z.uuid(), id),
+      parse(socialPublish, body),
+      req.member.id,
+    );
   }
 
   // Videos, Revisions & Publications

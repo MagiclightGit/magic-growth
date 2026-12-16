@@ -734,3 +734,65 @@ export function defaultStudioRuleValues(product: string): StudioRuleDraftInput {
     minTemplateSamples: 5,
   };
 }
+
+export const socialPlatform = z.enum([
+  'INSTAGRAM',
+  'FACEBOOK',
+  'TIKTOK',
+  'YOUTUBE',
+]);
+export type SocialPlatform = z.infer<typeof socialPlatform>;
+export const socialLabels = {
+  INSTAGRAM: 'Instagram',
+  FACEBOOK: 'Facebook',
+  TIKTOK: 'TikTok',
+  YOUTUBE: 'YouTube',
+};
+export const socialTarget = z.strictObject({
+  platform: socialPlatform,
+  account: z.string().regex(/^[a-f0-9]{64}$/),
+});
+export const socialPublish = z
+  .strictObject({
+    product: productId,
+    videoId: z.uuid(),
+    revisionId: z.uuid(),
+    title: z.string().trim().min(1).max(100),
+    caption: z.string().trim().max(2000),
+    targets: z
+      .array(socialTarget)
+      .min(1)
+      .max(4)
+      .refine((a) => new Set(a.map((t) => t.platform)).size === a.length),
+    scheduledAt: z.iso.datetime().nullable(),
+    synthetic: z.boolean(),
+    youtubePrivacy: z.enum(['PUBLIC', 'UNLISTED', 'PRIVATE']),
+    youtubeType: z.enum(['SHORT', 'VIDEO']),
+    tiktokPrivacy: z
+      .enum([
+        'SELF_ONLY',
+        'PUBLIC_TO_EVERYONE',
+        'MUTUAL_FOLLOW_FRIENDS',
+        'FOLLOWER_OF_CREATOR',
+      ])
+      .nullable(),
+  })
+  .refine(
+    (v) =>
+      !v.targets.some((t) => t.platform === 'TIKTOK') ||
+      v.tiktokPrivacy !== null,
+    '请选择 TikTok 可见范围',
+  );
+export type SocialPublish = z.infer<typeof socialPublish>;
+export type SocialAccount = z.infer<typeof socialTarget> & { name: string };
+export interface SocialJob {
+  id: string;
+  videoId: string;
+  platform: SocialPlatform;
+  name: string;
+  scheduledAt: string;
+  status: string;
+  error: string | null;
+  url: string | null;
+  title: string;
+}

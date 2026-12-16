@@ -231,3 +231,4 @@ export {
   type MagicLightTokenBundle,
   type MagicLightUserInfo,
 } from './magiclight-client.js';
+export * from './bundle-social.js';

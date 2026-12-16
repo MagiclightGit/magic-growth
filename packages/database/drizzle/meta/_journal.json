@@ -302,6 +302,13 @@
       "when": 1797334401062,
       "tag": "0042_premium_invisible_woman",
       "breakpoints": true
+    },
+    {
+      "idx": 43,
+      "version": "7",
+      "when": 1797403106406,
+      "tag": "0043_fixed_slyde",
+      "breakpoints": true
     }
   ]
 }

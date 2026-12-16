@@ -1,0 +1,344 @@
+import { useState } from 'react';
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
+import { toast } from 'sonner';
+import { api, post, dateTime } from '@/lib/api';
+import { ProductName } from '@/features/products/product-context';
+import { Button } from '@/components/ui/button';
+import { Input } from '@/components/ui/input';
+import { Textarea } from '@/components/ui/textarea';
+import { Badge } from '@/components/ui/badge';
+import { Table, TableBody, TableCell, TableRow } from '@/components/ui/table';
+import {
+  socialLabels,
+  socialPlatform,
+  type SocialJob,
+  type StudioVideo,
+  type SocialAccount,
+} from '@guangmo/contracts';
+const states: Record<string, string> = {
+  queued: '待执行',
+  uploading: '上传中',
+  pending: '等待平台',
+  unknown: '待核实',
+  posted: '已发布',
+  failed: '失败',
+  cancelled: '已取消',
+};
+export function SocialPublishingPanel({
+  product,
+  video,
+  writable,
+}: {
+  product: string;
+  video?: StudioVideo;
+  writable: boolean;
+}) {
+  const client = useQueryClient();
+  const [selected, setSelected] = useState<string[]>([]);
+  const [schedule, setSchedule] = useState(false);
+  const accounts = useQuery({
+    queryKey: ['social-accounts', product],
+    queryFn: () =>
+      api<{ configured: boolean; accounts: SocialAccount[] }>(
+        `/studio/social/accounts?product=${product}`,
+      ),
+  });
+  const jobs = useQuery({
+    queryKey: ['social-jobs', product],
+    queryFn: () => api<SocialJob[]>(`/studio/social/jobs?product=${product}`),
+    refetchInterval: 15000,
+  });
+  const records = jobs.data?.filter((j) => !video || j.videoId === video.id);
+  const action = useMutation({
+    mutationFn: ({ path, body }: { path: string; body: object }) =>
+      post<{ url?: string }>(`/studio/${path}`, { product, ...body }),
+    onSuccess: (result, { path }) => {
+      if (path === 'social/connect' && result.url) {
+        window.location.assign(result.url);
+        return;
+      }
+      setSelected([]);
+      toast.success(
+        path.includes('social-publish') ? '已加入发布队列' : '操作完成',
+      );
+      void client.invalidateQueries({ queryKey: ['social-jobs', product] });
+      void accounts.refetch();
+    },
+    onError: (e) => toast.error(e.message),
+  });
+  const locked =
+    !writable ||
+    action.isPending ||
+    !accounts.data?.configured ||
+    accounts.isError;
+  const valid =
+    video?.currentRevision?.mediaUrl?.startsWith('https://') &&
+    video.productionState === 'ready' &&
+    !video.factStale &&
+    video.editorialStatus !== 'rejected' &&
+    video.qcReport?.passed !== false;
+  const targets = (accounts.data?.accounts ?? [])
+    .filter((a) => selected.includes(a.account))
+    .map(({ platform, account }) => ({ platform, account }));
+  const has = (platform: string) =>
+    targets.some((t) => t.platform === platform);
+  const field = 'h-8 max-w-full rounded-md border bg-background px-2 text-xs';
+  return (
+    <section className="min-w-0 space-y-3 rounded-lg border bg-card p-3 text-xs">
+      <div className="flex flex-wrap items-center justify-between gap-2">
+        <h3 className="font-semibold">
+          <ProductName id={product} /> · {video ? '自动发布' : '平台账号'}
+        </h3>
+        <Button
+          size="sm"
+          variant="outline"
+          disabled={accounts.isFetching}
+          onClick={() => void accounts.refetch()}
+        >
+          刷新账号
+        </Button>
+      </div>
+      {accounts.isLoading ? (
+        '正在检查账号…'
+      ) : accounts.error ? (
+        <p className="text-destructive">{accounts.error.message}</p>
+      ) : !accounts.data?.configured ? (
+        <Badge variant="warning">
+          尚未配置 Bundle Social，暂不能连接或发布
+        </Badge>
+      ) : null}
+      <div className="divide-y">
+        {socialPlatform.options.map((platform) => {
+          const a = accounts.data?.accounts.find(
+            (item) => item.platform === platform,
+          );
+          return (
+            <div
+              key={platform}
+              className="flex min-h-10 items-center justify-between gap-2"
+            >
+              <label className="flex min-w-0 items-center gap-2">
+                {video && a && (
+                  <input
+                    type="checkbox"
+                    disabled={locked || !valid}
+                    checked={selected.includes(a.account)}
+                    onChange={(e) =>
+                      setSelected(
+                        e.target.checked
+                          ? [...selected, a.account]
+                          : selected.filter((k) => k !== a.account),
+                      )
+                    }
+                  />
+                )}
+                {socialLabels[platform]}{' '}
+                <span className="truncate text-muted-foreground">
+                  {a?.name}
+                </span>
+              </label>
+              {a && video ? (
+                <Badge variant="success">已连接</Badge>
+              ) : writable ? (
+                <Button
+                  size="sm"
+                  variant="outline"
+                  disabled={locked}
+                  onClick={() => {
+                    if (a && !window.confirm(`确认解绑 ${a.name}？`)) return;
+                    action.mutate({
+                      path: a ? 'social/disconnect' : 'social/connect',
+                      body: a ? { platform, account: a.account } : { platform },
+                    });
+                  }}
+                >
+                  {a ? '解绑' : '连接账号'}
+                </Button>
+              ) : (
+                <Badge variant={a ? 'success' : 'neutral'}>
+                  {a ? '已连接' : '未连接'}
+                </Badge>
+              )}
+            </div>
+          );
+        })}
+        <div className="flex items-center justify-between pt-2">
+          X<Badge variant="neutral">待开放</Badge>
+        </div>
+      </div>
+      {video &&
+        (!valid || !writable ? (
+          <p className="text-muted-foreground">
+            仅有权限的成员可发布当前产品的最新有效成片。
+          </p>
+        ) : (
+          <form
+            className="space-y-2"
+            onSubmit={(e) => {
+              e.preventDefault();
+              const f = new FormData(e.currentTarget);
+              const time = String(f.get('when') || '');
+              action.mutate({
+                path: `videos/${video.id}/social-publish`,
+                body: {
+                  videoId: video.id,
+                  revisionId: video.currentRevisionId,
+                  targets,
+                  title: f.get('title'),
+                  caption: f.get('caption'),
+                  scheduledAt: time ? new Date(time).toISOString() : null,
+                  synthetic: f.has('synthetic'),
+                  youtubePrivacy: f.get('privacy') ?? 'PRIVATE',
+                  youtubeType: f.get('format') ?? 'SHORT',
+                  tiktokPrivacy: f.get('tiktok'),
+                },
+              });
+            }}
+          >
+            <Input
+              name="title"
+              aria-label="发布标题"
+              defaultValue={video.title.slice(0, 100)}
+              required
+              maxLength={100}
+            />
+            <Textarea
+              name="caption"
+              maxLength={2000}
+              placeholder="发布文案（留空使用标题，YouTube 用作描述）"
+            />
+            <div className="flex flex-wrap gap-2">
+              {has('YOUTUBE') && (
+                <>
+                  <select
+                    className={field}
+                    name="format"
+                    aria-label="YouTube 格式"
+                  >
+                    <option value="SHORT">YouTube Shorts</option>
+                    <option value="VIDEO">普通视频</option>
+                  </select>
+                  <select
+                    className={field}
+                    name="privacy"
+                    aria-label="YouTube 可见范围"
+                  >
+                    <option value="PRIVATE">YouTube 私享</option>
+                    <option value="PUBLIC">公开</option>
+                    <option value="UNLISTED">不公开列出</option>
+                  </select>
+                </>
+              )}
+              {has('TIKTOK') && (
+                <select
+                  className={field}
+                  name="tiktok"
+                  required
+                  aria-label="TikTok 可见范围"
+                >
+                  <option value="">选择 TikTok 可见范围</option>
+                  <option value="SELF_ONLY">仅自己</option>
+                  <option value="PUBLIC_TO_EVERYONE">公开</option>
+                  <option value="MUTUAL_FOLLOW_FRIENDS">互关好友</option>
+                  <option value="FOLLOWER_OF_CREATOR">粉丝</option>
+                </select>
+              )}
+            </div>
+            <label className="flex items-center gap-2">
+              <input type="checkbox" name="synthetic" defaultChecked />
+              标注 AI 生成内容
+            </label>
+            <p className="text-muted-foreground">
+              Instagram、Facebook 以 Reels
+              发布。提交后无需审核，按所选时间自动执行。
+            </p>
+            <div className="flex flex-wrap items-center gap-2">
+              <select
+                className={field}
+                aria-label="发布方式"
+                onChange={(e) => setSchedule(e.target.value === 'later')}
+              >
+                <option value="now">立即发布</option>
+                <option value="later">定时发布</option>
+              </select>
+              {schedule && (
+                <label>
+                  本地时间
+                  <Input type="datetime-local" name="when" required />
+                </label>
+              )}
+              <Button size="sm" disabled={locked || !targets.length}>
+                {schedule ? '确认排期' : '确认发布'}（{targets.length}）
+              </Button>
+            </div>
+          </form>
+        ))}
+      <h3 className="border-t pt-3 font-semibold">发布记录</h3>
+      {jobs.error ? (
+        jobs.error.message
+      ) : !records?.length ? (
+        jobs.isLoading ? (
+          '加载中…'
+        ) : (
+          '暂无发布任务'
+        )
+      ) : (
+        <Table>
+          <TableBody>
+            {records.map((j) => (
+              <TableRow key={j.id}>
+                <TableCell className="max-w-44 whitespace-normal break-all">
+                  {socialLabels[j.platform]} · {j.name}
+                  <p className="text-muted-foreground">
+                    {j.title} · {dateTime(j.scheduledAt)}
+                  </p>
+                  {j.error && <p className="text-destructive">{j.error}</p>}
+                </TableCell>
+                <TableCell>
+                  <Badge
+                    variant={
+                      j.status === 'posted'
+                        ? 'success'
+                        : j.status === 'failed'
+                          ? 'danger'
+                          : j.status === 'unknown'
+                            ? 'warning'
+                            : 'info'
+                    }
+                  >
+                    {states[j.status]}
+                  </Badge>
+                  {j.url && (
+                    <a
+                      className="ml-2 text-primary"
+                      href={j.url}
+                      target="_blank"
+                      rel="noreferrer"
+                    >
+                      原帖
+                    </a>
+                  )}
+                  {writable && j.status === 'queued' && (
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      disabled={action.isPending}
+                      onClick={() =>
+                        action.mutate({
+                          path: 'social/cancel',
+                          body: { id: j.id },
+                        })
+                      }
+                    >
+                      取消
+                    </Button>
+                  )}
+                </TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      )}
+    </section>
+  );
+}

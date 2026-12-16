@@ -1,3 +1,4 @@
+import { reconcileSocial } from './workflows/social.js';
 import { reconcileOutreach } from './workflows/outreach.js';
 import { reconcileCreatorDiscovery } from './workflows/creator-discovery.js';
 import { reconcileContactVerification } from './workflows/contact-verification.js';
@@ -57,6 +58,7 @@ const env = z
     OPENAI_API_KEY: z.string().optional(),
     OPENAI_BASE_URL: z.union([z.url(), z.literal('')]).optional(),
     RESEARCH_MODEL: z.string().optional(),
+    BUNDLE_SOCIAL_API_KEY: z.string().optional(),
     VIDEO_PROVIDER_BASE_URL: z.union([z.url(), z.literal('')]).optional(),
     VIDEO_PROVIDER_API_KEY: z.string().optional(),
     VIDEO_PROVIDER_WEBHOOK_SECRET: z.string().optional(),
@@ -500,6 +502,11 @@ function pollStudio() {
       studioTick = undefined;
     });
 }
+const socialTimer = setInterval(() => {
+  void reconcileSocial(db, env.BUNDLE_SOCIAL_API_KEY).catch(() =>
+    console.error('Social reconciliation failed'),
+  );
+}, 15000);
 const studioTimer = setInterval(pollStudio, 15000);
 pollStudio();
 console.log('Guangmo research worker started.');
@@ -509,6 +516,7 @@ async function shutdown() {
   clearInterval(discoveryTimer);
   clearInterval(verificationTimer);
   clearInterval(studioTimer);
+  clearInterval(socialTimer);
   await outreachTick;
   await discoveryTick;
   await verificationTick;

@@ -18,5 +18,6 @@ export const env = z
     VIDEO_PROVIDER_WEBHOOK_SECRET: z.string().optional(),
     MEDIA_STORAGE_BASE_URL: z.union([z.url(), z.literal('')]).optional(),
     MEDIA_STORAGE_API_KEY: z.string().optional(),
+    BUNDLE_SOCIAL_API_KEY: z.string().optional(),
   })
   .parse(process.env);
