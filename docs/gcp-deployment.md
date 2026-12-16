@@ -114,3 +114,19 @@ sudo journalctl -u guangmo-backup.service -n 20 --no-pager
 ## 2026-11-27 部署记录
 
 发布版本 `20261127-1e532fe`，对应建联需求 `f31e29dc0125` 的 PR 提交 `1e532fe`。发布前完成数据库逻辑备份 `postgres/20261127T115517Z.dump`，随后应用建联表迁移并启动 Web、API 和 Worker。线上建联入口与 API readiness 返回 200，建联邮箱接口对匿名访问返回 401。运营登录后的业务验收和 Gmail 专用测试邮箱的实际收发待核对。[发布提交](https://github.com/MagiclightGit/magic-growth/pull/6) · [Cloud Build](https://console.cloud.google.com/cloud-build/builds;region=asia-southeast1/a4746ca5-2ab2-4297-a3cc-0b83e5a32992?project=679337547569)
+
+## 自托管视频工具
+
+Worker 镜像包含 yt-dlp、FFmpeg 和 ffprobe。工具按需运行，不监听端口，不启动常驻下载进程。发布后 CI 在生产 Worker 内核对版本；此检查不代表任何社媒平台的真实链接已验证。更新 yt-dlp 时同步替换 `deploy/Dockerfile` 中的版本和 PyPI wheel SHA-256，再构建 `media-tools` 阶段验证。
+
+在 VM 的 `/opt/guangmo` 目录以管理权限执行以下命令，仅对自有或已获授权的可信公开视频做单条测试。使用临时容器，不传入 Worker 运行环境或产品凭据；只输出视频时长，结束后删除文件。
+
+```bash
+image=$(docker compose images -q worker | head -1)
+docker run --rm --read-only --tmpfs /tmp:size=256m --cap-drop ALL \
+  --security-opt no-new-privileges --memory 512m --cpus 1 --pids-limit 64 \
+  "$image" timeout 120 yt-dlp --ignore-config --no-cache-dir --no-playlist \
+  --max-filesize 100M --retries 1 --print after_move:duration -o '/tmp/video.%(ext)s' -- "$VIDEO_URL"
+```
+
+不要将该命令直接暴露给用户。运营端导入仍需独立的网络出口限制、产品权限校验、任务持久化与素材转存。

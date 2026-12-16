@@ -31,7 +31,20 @@ USER node
 EXPOSE 3001
 CMD ["node", "dist/main.js"]
 
-FROM node:24-bookworm-slim AS worker
+FROM node:24-bookworm-slim AS media-tools
+RUN apt-get -o Acquire::Retries=4 update \
+ && apt-get -o Acquire::Retries=4 install -y --no-install-recommends python3 python3-venv ffmpeg ca-certificates \
+ && rm -rf /var/lib/apt/lists/*
+RUN python3 -m venv /opt/media \
+ && echo 'yt-dlp==2026.12.12 --hash=sha256:76b13e5485f34841bf10807be1103bb9d8e0551c0aef9aedbfd0e8eb69d9d974' > /tmp/media.txt \
+ && /opt/media/bin/pip install --disable-pip-version-check --no-cache-dir --only-binary=:all: --require-hashes -r /tmp/media.txt \
+ && ln -s /opt/media/bin/yt-dlp /usr/local/bin/yt-dlp \
+ && rm /tmp/media.txt
+USER node
+RUN yt-dlp --version && ffmpeg -version && ffprobe -version
+
+FROM media-tools AS worker
+USER root
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=build --chown=node:node /out/worker/node_modules ./node_modules

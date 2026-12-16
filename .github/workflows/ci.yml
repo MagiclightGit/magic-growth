@@ -178,3 +178,5 @@ jobs:
             "guangmo-growth:${remote_dir}/"
           gcloud compute ssh guangmo-growth "${ssh_args[@]}" \
             --command="sudo install -m 600 '${remote_dir}/compose.production.yaml' /opt/guangmo/compose.yaml.next && sudo mv /opt/guangmo/compose.yaml.next /opt/guangmo/compose.yaml && sudo install -m 700 '${remote_dir}/release.sh' /opt/guangmo/release.sh && sudo install -m 700 '${remote_dir}/auto-release.sh' /opt/guangmo/auto-release.sh && sudo install -m 700 '${remote_dir}/backup.py' /opt/guangmo/backup.py && sudo install -m 644 '${remote_dir}/guangmo-backup.service' '${remote_dir}/guangmo-backup.timer' /etc/systemd/system/ && rm -rf '${remote_dir}' && sudo systemctl daemon-reload && sudo /opt/guangmo/auto-release.sh '${RELEASE}'"
+          gcloud compute ssh guangmo-growth "${ssh_args[@]}" \
+            --command="sudo sh -c 'cd /opt/guangmo && docker compose exec -T worker sh -ec \"yt-dlp --version && ffmpeg -version && ffprobe -version\"'"
