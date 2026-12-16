@@ -58,6 +58,8 @@ const editorialTabs: { value: string; label: string }[] = [
 
 const originFilters: { value: string; label: string }[] = [
   { value: 'all', label: '全部来源' },
+  { value: 'manual', label: '手动上传' },
+  { value: 'ai', label: 'AI 生成' },
   { value: 'clone', label: '爆款复刻' },
   { value: 'daily_top5', label: '综合 Top5' },
   { value: 'burst', label: '飙升热点' },
@@ -388,9 +390,11 @@ export default function StudioVideosPage() {
                     <Badge variant="info">
                       {studioOriginLabels[video.origin]}
                     </Badge>
-                    <Badge variant="neutral">
-                      {studioAngleLabels[video.angle]}
-                    </Badge>
+                    {video.origin !== 'manual' && (
+                      <Badge variant="neutral">
+                        {studioAngleLabels[video.angle]}
+                      </Badge>
+                    )}
                     {video.factStale && (
                       <Badge variant="danger">事实过期 · 冻结</Badge>
                     )}
@@ -684,8 +688,9 @@ function VideoDetailDialog({
               <DialogTitle className="leading-7">{video.title}</DialogTitle>
               <DialogDescription>
                 <ProductName id={video.product} /> ·{' '}
-                {studioOriginLabels[video.origin]} ·{' '}
-                {studioAngleLabels[video.angle]} · 事实版本 v{video.factVersion}
+                {studioOriginLabels[video.origin]}
+                {video.origin !== 'manual' &&
+                  ` · ${studioAngleLabels[video.angle]} · 事实版本 v${video.factVersion}`}
               </DialogDescription>
             </DialogHeader>
 

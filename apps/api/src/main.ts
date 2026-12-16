@@ -12,7 +12,7 @@ app.enableCors({ origin: env.WEB_ORIGIN, credentials: true });
 app.use('/api/auth', toNodeHandler(app.get(AuthService).auth));
 app.use('/api/feedback', express.json({ limit: '11mb' }));
 app.use(
-  '/api/studio/magiclight/upload',
+  ['/api/studio/magiclight/upload', '/api/studio/videos/upload'],
   express.raw({
     type: [
       'video/mp4',

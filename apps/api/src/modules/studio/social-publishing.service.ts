@@ -126,6 +126,7 @@ export class SocialPublishingService {
       videoId,
       revisionId,
       scheduledAt: date,
+      captions,
       targets,
       ...content
     } = input;
@@ -151,7 +152,10 @@ export class SocialPublishingService {
         revisionId,
         scheduledAt,
         nextAt: scheduledAt,
-        content,
+        content: {
+          ...content,
+          caption: captions?.[target.platform] || content.caption,
+        },
         actor,
       };
     });

@@ -121,6 +121,33 @@ export class StudioCloneService {
     private readonly templates: StudioTemplatesService,
   ) {}
 
+  async uploadPublishingMedia(product: string, ext: string, buffer: Buffer) {
+    await this.access.require(product, true);
+    const formats: Record<string, [string, boolean]> = {
+      mp4: ['video/mp4', buffer.toString('latin1', 4, 8) === 'ftyp'],
+      m4v: ['video/mp4', buffer.toString('latin1', 4, 8) === 'ftyp'],
+      mov: [
+        'video/quicktime',
+        ['ftyp', 'moov', 'mdat', 'wide'].includes(
+          buffer.toString('latin1', 4, 8),
+        ),
+      ],
+      webm: ['video/webm', buffer.toString('hex', 0, 4) === '1a45dfa3'],
+      jpg: ['image/jpeg', buffer.toString('hex', 0, 3) === 'ffd8ff'],
+      jpeg: ['image/jpeg', buffer.toString('hex', 0, 3) === 'ffd8ff'],
+      png: ['image/png', buffer.toString('hex', 0, 8) === '89504e470d0a1a0a'],
+      webp: [
+        'image/webp',
+        buffer.toString('latin1', 0, 4) === 'RIFF' &&
+          buffer.toString('latin1', 8, 12) === 'WEBP',
+      ],
+    };
+    const format = formats[ext];
+    if (!format?.[1])
+      throw new BadRequestException('文件内容与格式不符，请检查视频或封面');
+    return this.uploadMedia({ ext, buffer, contentType: format[0] });
+  }
+
   async uploadMedia(params: {
     ext: string;
     contentType: string;

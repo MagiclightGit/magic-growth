@@ -1,5 +1,5 @@
 import { expect, it } from 'vitest';
-import { socialPublish } from '@guangmo/contracts';
+import { manualVideoInput, socialPublish } from '@guangmo/contracts';
 import { socialPayload } from './bundle-social.js';
 const content = {
   title: 'test',
@@ -10,6 +10,46 @@ const content = {
   tiktokPrivacy: 'SELF_ONLY',
 } as const;
 const target = { platform: 'FACEBOOK', account: 'a'.repeat(64) };
+it('requires a scoped HTTPS manual import, without client-selected ownership or status', () => {
+  const video = {
+    title: '测试',
+    product: 'test',
+    mediaUrl: 'https://cdn.example.org/movie.mp4',
+  };
+  expect(manualVideoInput.safeParse(video).success).toBe(true);
+  for (const invalid of [
+    { product: '' },
+    { actor: 'other' },
+    { productionState: 'ready' },
+    { mediaUrl: 'http://example.com/movie.mp4' },
+    { mediaUrl: 'https://127.0.0.1/movie.mp4' },
+    { coverUrl: 'file:///tmp/a.png' },
+  ])
+    expect(manualVideoInput.safeParse({ ...video, ...invalid }).success).toBe(
+      false,
+    );
+});
+it('maps uploaded covers and accepts only supported platform overrides', () => {
+  const coverUrl = 'https://cdn.example.org/cover.jpg';
+  for (const platform of [
+    'FACEBOOK',
+    'INSTAGRAM',
+    'TIKTOK',
+    'YOUTUBE',
+  ] as const)
+    expect(
+      socialPayload(platform, { ...content, coverUrl }, 'video'),
+    ).toMatchObject({ thumbnail: coverUrl });
+  expect(
+    socialPublish.safeParse({
+      ...request,
+      captions: { FACEBOOK: 'hello #tag' },
+    }).success,
+  ).toBe(true);
+  expect(
+    socialPublish.safeParse({ ...request, captions: { X: 'invalid' } }).success,
+  ).toBe(false);
+});
 const request = {
   ...content,
   product: 'test',

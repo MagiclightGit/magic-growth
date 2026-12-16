@@ -105,6 +105,9 @@ async function execute(
     };
     if (!(await matches())) return save('failed', '产品账号已变更或解绑');
     const upload = await client.upload(teamId, url);
+    const content = { ...job.content };
+    if (content.coverUrl)
+      content.coverUrl = await client.uploadCover(teamId, content.coverUrl);
     if (!(await matches()) || (await source(db, job)) !== url)
       return save('failed', '提交前账号、授权或版本已变更');
     const result = await save('pending');
@@ -114,7 +117,7 @@ async function execute(
       teamId,
       key,
       job.platform,
-      job.content,
+      content,
       upload,
     );
     await db

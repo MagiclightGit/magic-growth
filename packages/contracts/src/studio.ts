@@ -23,6 +23,7 @@ export type StudioAngle = keyof typeof studioAngleLabels;
 export const studioAngleSchema = z.enum(['flash', 'explainer']);
 
 export const studioOriginLabels = {
+  manual: '手动上传',
   daily_top5: '综合 Top5',
   burst: '飙升热点',
   idea: '灵感库发起',
@@ -31,6 +32,7 @@ export const studioOriginLabels = {
 } as const;
 export type StudioOrigin = keyof typeof studioOriginLabels;
 export const studioOriginSchema = z.enum([
+  'manual',
   'daily_top5',
   'burst',
   'idea',
@@ -735,6 +737,21 @@ export function defaultStudioRuleValues(product: string): StudioRuleDraftInput {
   };
 }
 
+export const studioMediaLink = z
+  .url({ protocol: /^https$/, hostname: z.regexes.domain })
+  .max(4096)
+  .refine((value) => {
+    const url = new URL(value);
+    return !url.username && !url.password && !url.hostname.endsWith('.local');
+  }, '请使用公开、无需登录的 HTTPS 直链');
+export const manualVideoInput = z.strictObject({
+  product: productId,
+  title: z.string().trim().min(1).max(100),
+  mediaUrl: studioMediaLink,
+  coverUrl: studioMediaLink.optional(),
+  durationSec: z.number().int().positive().max(86400).optional(),
+});
+export type ManualVideoInput = z.infer<typeof manualVideoInput>;
 export const socialPlatform = z.enum([
   'INSTAGRAM',
   'FACEBOOK',
@@ -759,6 +776,10 @@ export const socialPublish = z
     revisionId: z.uuid(),
     title: z.string().trim().min(1).max(100),
     caption: z.string().trim().max(2000),
+    captions: z
+      .partialRecord(socialPlatform, z.string().trim().max(2000))
+      .optional(),
+    coverUrl: studioMediaLink.optional(),
     targets: z
       .array(socialTarget)
       .min(1)

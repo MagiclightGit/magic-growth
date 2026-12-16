@@ -15,6 +15,7 @@ import {
 import { z } from 'zod';
 import {
   magicLightConnectionInput,
+  manualVideoInput,
   productId,
   studioCloneCreateInput,
   studioCloneGenerateInput,
@@ -151,6 +152,35 @@ export class StudioController {
   }
 
   // Videos, Revisions & Publications
+  @Post('videos/import')
+  @Roles('admin', 'operator')
+  importVideo(@Body() body: unknown, @Req() req: AuthRequest) {
+    return this.videos.importVideo(
+      parse(manualVideoInput, body),
+      req.member.id,
+    );
+  }
+
+  @Post('videos/upload')
+  @Roles('admin', 'operator')
+  uploadPublishingMedia(
+    @Query('product') product: string,
+    @Query('ext') ext: string,
+    @Req() req: AuthRequest,
+  ) {
+    const body: unknown = req.body;
+    if (!Buffer.isBuffer(body))
+      throw new BadRequestException('请上传视频或封面文件');
+    return this.clones.uploadPublishingMedia(
+      parse(productId, product),
+      parse(
+        z.enum(['mp4', 'mov', 'webm', 'm4v', 'jpg', 'jpeg', 'png', 'webp']),
+        ext,
+      ),
+      body,
+    );
+  }
+
   @Get('videos')
   listVideos(
     @Query('product') product?: string,
@@ -166,7 +196,7 @@ export class StudioController {
       origin:
         origin === 'all' || !origin
           ? undefined
-          : parse(studioOriginSchema, origin),
+          : parse(studioOriginSchema.or(z.literal('ai')), origin),
     });
   }
 

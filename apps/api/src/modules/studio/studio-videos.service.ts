@@ -10,6 +10,7 @@ import { and, desc, eq, gte, inArray, sql } from 'drizzle-orm';
 import { growth, studio } from '@guangmo/database';
 import {
   canonicalizeUrl,
+  type ManualVideoInput,
   computeFollowsPerThousand,
   type StudioAngle,
   type StudioEditorialStatus,
@@ -317,6 +318,42 @@ export class StudioVideosService {
     });
   }
 
+  async importVideo(input: ManualVideoInput, actor: string) {
+    await this.access.require(input.product, true);
+    const id = await this.database.db.transaction(async (tx) => {
+      const [video] = await tx
+        .insert(studio.studioVideos)
+        .values({
+          product: input.product,
+          title: input.title,
+          origin: 'manual',
+          angle: 'flash',
+          productionState: 'ready',
+          editorialStatus: 'unprocessed',
+          selectionReason: '运营手动导入成片',
+        })
+        .returning({ id: studio.studioVideos.id });
+      const [revision] = await tx
+        .insert(studio.studioVideoRevisions)
+        .values({
+          videoId: video!.id,
+          version: 1,
+          mediaUrl: input.mediaUrl,
+          coverUrl: input.coverUrl,
+          durationSec: input.durationSec,
+          createdBy: actor,
+          renderStatus: 'ready',
+        })
+        .returning({ id: studio.studioVideoRevisions.id });
+      await tx
+        .update(studio.studioVideos)
+        .set({ currentRevisionId: revision!.id })
+        .where(eq(studio.studioVideos.id, video!.id));
+      return video!.id;
+    });
+    return this.detail(id);
+  }
+
   async list(filters: {
     product?: string;
     editorialStatus?: string;
@@ -335,9 +372,16 @@ export class StudioVideosService {
           filters.editorialStatus && filters.editorialStatus !== 'all'
             ? eq(studio.studioVideos.editorialStatus, filters.editorialStatus)
             : undefined,
-          filters.origin && filters.origin !== 'all'
-            ? eq(studio.studioVideos.origin, filters.origin)
-            : undefined,
+          filters.origin === 'ai'
+            ? inArray(studio.studioVideos.origin, [
+                'daily_top5',
+                'burst',
+                'idea',
+                'revision',
+              ])
+            : filters.origin && filters.origin !== 'all'
+              ? eq(studio.studioVideos.origin, filters.origin)
+              : undefined,
         ),
       )
       .orderBy(desc(studio.studioVideos.createdAt))

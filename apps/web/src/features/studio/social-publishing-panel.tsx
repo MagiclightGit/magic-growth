@@ -29,10 +29,16 @@ export function SocialPublishingPanel({
   video,
   writable,
   view,
+  onQueued,
+  coverUrl,
+  busy,
 }: {
   product: string;
   video?: StudioVideo;
   writable: boolean;
+  onQueued?: () => void;
+  coverUrl?: string | null;
+  busy?: boolean;
   view?: 'accounts' | 'queue' | 'history' | 'failed';
 }) {
   const client = useQueryClient();
@@ -47,7 +53,7 @@ export function SocialPublishingPanel({
       ),
   });
   const jobs = useQuery({
-    enabled: view !== 'accounts',
+    enabled: view !== 'accounts' && !onQueued,
     queryKey: ['social-jobs', product, view],
     queryFn: () =>
       api<SocialJob[]>(
@@ -72,10 +78,12 @@ export function SocialPublishingPanel({
       );
       void client.invalidateQueries({ queryKey: ['social-jobs', product] });
       if (!view || view === 'accounts') void accounts.refetch();
+      if (path.includes('social-publish')) onQueued?.();
     },
     onError: (e) => toast.error(e.message),
   });
   const locked =
+    busy ||
     !writable ||
     action.isPending ||
     !accounts.data?.configured ||
@@ -202,6 +210,16 @@ export function SocialPublishingPanel({
                   targets,
                   title: f.get('title'),
                   caption: f.get('caption'),
+                  captions: Object.fromEntries(
+                    targets.map(({ platform }) => [
+                      platform,
+                      f.get(platform) ?? '',
+                    ]),
+                  ),
+                  coverUrl:
+                    (coverUrl === undefined
+                      ? video.currentRevision?.coverUrl
+                      : coverUrl) || undefined,
                   scheduledAt: time ? new Date(time).toISOString() : null,
                   synthetic: f.has('synthetic'),
                   youtubePrivacy: f.get('privacy') ?? 'PRIVATE',
@@ -221,8 +239,25 @@ export function SocialPublishingPanel({
             <Textarea
               name="caption"
               maxLength={2000}
-              placeholder="发布文案（留空使用标题，YouTube 用作描述）"
+              placeholder="通用文案和 #话题（YouTube 用作描述）"
             />
+            {targets.length > 0 && (
+              <details>
+                <summary className="cursor-pointer py-1 text-primary">
+                  按平台设置文案和 #话题
+                </summary>
+                {targets.map(({ platform }) => (
+                  <label key={platform} className="block space-y-1 py-1">
+                    {socialLabels[platform]}
+                    <Textarea
+                      name={platform}
+                      maxLength={2000}
+                      placeholder="留空使用通用文案"
+                    />
+                  </label>
+                ))}
+              </details>
+            )}
             <div className="flex flex-wrap gap-2">
               {has('YOUTUBE') && (
                 <>
@@ -261,7 +296,11 @@ export function SocialPublishingPanel({
               )}
             </div>
             <label className="flex items-center gap-2">
-              <input type="checkbox" name="synthetic" defaultChecked />
+              <input
+                type="checkbox"
+                name="synthetic"
+                defaultChecked={video.origin !== 'manual'}
+              />
               标注 AI 生成内容
             </label>
             <p className="text-muted-foreground">
@@ -289,7 +328,7 @@ export function SocialPublishingPanel({
             </div>
           </form>
         ))}
-      {view !== 'accounts' && (
+      {!onQueued && view !== 'accounts' && (
         <>
           <h3
             className={view ? 'font-semibold' : 'border-t pt-3 font-semibold'}

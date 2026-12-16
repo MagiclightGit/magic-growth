@@ -1,9 +1,8 @@
 import { useState } from 'react';
-import { Link } from 'react-router';
 import { useQuery } from '@tanstack/react-query';
 import { canWrite } from '@guangmo/contracts';
 import { PageHeading } from '@/components/page-state';
-import { Button } from '@/components/ui/button';
+import { NewPublication } from './new-publication';
 import { useProducts } from '@/features/products/product-context';
 import { memberQuery } from '@/lib/queries';
 import { SocialPublishingPanel } from './social-publishing-panel';
@@ -26,9 +25,11 @@ export default function PublishingPage() {
         description="管理当前产品的社媒账号和发布任务。选择视频后可立即发布或定时发布。"
         action={
           product && writable ? (
-            <Button size="sm" asChild>
-              <Link to={`/studio/videos?product=${product}`}>去视频库选片</Link>
-            </Button>
+            <NewPublication
+              key={product}
+              product={product}
+              onQueued={() => setView('queue')}
+            />
           ) : undefined
         }
       />

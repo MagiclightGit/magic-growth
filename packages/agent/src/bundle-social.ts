@@ -132,6 +132,18 @@ export class BundleSocial {
       data: { [platform]: socialPayload(platform, content, uploadId) },
     });
   }
+  async uploadCover(teamId: string, url: string) {
+    const image = await this.request(
+      z.object({
+        teamId: z.literal(teamId),
+        type: z.literal('image'),
+        url: z.url({ protocol: /^https$/ }),
+      }),
+      'upload/from-url',
+      { teamId, url },
+    );
+    return image.url;
+  }
   lookup(key: string) {
     return this.request(
       receipt,
@@ -150,6 +162,7 @@ export function socialPayload(
 ) {
   const uploadIds = [upload];
   const common = {
+    ...(c.coverUrl ? { thumbnail: c.coverUrl } : {}),
     uploadIds,
     text: c.caption || c.title,
     isAiGenerated: c.synthetic,
@@ -167,6 +180,7 @@ export function socialPayload(
       };
     case 'YOUTUBE':
       return {
+        ...(c.coverUrl ? { thumbnail: c.coverUrl } : {}),
         uploadIds,
         text: c.title,
         description: c.caption,
