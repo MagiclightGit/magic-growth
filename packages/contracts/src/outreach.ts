@@ -575,7 +575,24 @@ export const replyCategory = z.enum([
 ]);
 export type ReplyCategory = z.infer<typeof replyCategory>;
 
+export const riskResults = [
+  '已退订并移除营销名单',
+  '已核实，无需进一步处理',
+  '误判，解除风险提醒',
+] as const;
+export const riskResolutionInput = z
+  .object({
+    result: z.enum(riskResults),
+    note: z.string().trim().max(500).default(''),
+  })
+  .strict();
+export type RiskResolution = z.infer<typeof riskResolutionInput> & {
+  actorId: string;
+  actorName: string;
+  at: string;
+};
 export type OutreachInboxItem = {
+  resolution?: RiskResolution | null;
   intent?: ReturnType<typeof import('./outreach-intent.js').replyIntent>;
   id: string;
   rootId: string;
@@ -618,6 +635,8 @@ export type OutreachMailPreview = {
 };
 
 export type OutreachThreadInboundItem = {
+  resolution?: RiskResolution | null;
+  unsubscribed?: boolean;
   intent?: ReturnType<typeof import('./outreach-intent.js').replyIntent>;
   kind: 'inbound';
   id: string;
@@ -782,6 +801,8 @@ export type OutreachMessage = {
   checkedAt: string | null;
 };
 export type OutreachReply = {
+  resolution?: RiskResolution | null;
+  unsubscribed?: boolean;
   intent?: ReturnType<typeof import('./outreach-intent.js').replyIntent>;
   id: string;
   sender: string;

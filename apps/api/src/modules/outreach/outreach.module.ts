@@ -30,6 +30,7 @@ import {
   gmailMailboxReplaceInput,
   gmailMailboxUpdateInput,
   replyCategory,
+  riskResolutionInput,
   creatorInput,
   magicTattooTemplateId,
   outreachBatchSendInput,
@@ -424,6 +425,22 @@ class OutreachController {
     return this.mail.sentMailPreview(
       await this.require(raw),
       parse(z.uuid(), id),
+    );
+  }
+
+  @Post(':product/inbox/:id/resolve')
+  @Roles('admin', 'operator')
+  async resolveRisk(
+    @Param('product') raw: string,
+    @Param('id') id: string,
+    @Req() req: AuthRequest,
+    @Body() body: unknown,
+  ) {
+    return this.mail.resolveRisk(
+      await this.require(raw, true),
+      parse(z.uuid(), id),
+      req.member,
+      parse(riskResolutionInput, body),
     );
   }
 

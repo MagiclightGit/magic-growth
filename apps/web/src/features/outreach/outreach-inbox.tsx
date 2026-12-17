@@ -481,10 +481,7 @@ export function OutreachInbox({
                           <Badge variant={categoryVariant(row.category)}>
                             {row.category ?? '待分类'}
                           </Badge>
-                          <IntentBadges
-                            intent={row.intent}
-                            suppressed={row.unsubscribed}
-                          />
+                          <IntentBadges reply={row} />
                           {row.country && (
                             <Badge variant="neutral" className="text-[11px]">
                               {formatCountryLabel(row.country)}
@@ -679,8 +676,9 @@ export function OutreachInbox({
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <Badge variant="success">创作者来信</Badge>
                                   <IntentBadges
-                                    intent={item.intent}
-                                    suppressed={activeRow.unsubscribed}
+                                    reply={item}
+                                    base={base}
+                                    writable={!!actorId}
                                   />
                                   <span className="text-xs font-medium text-foreground">
                                     {item.sender}

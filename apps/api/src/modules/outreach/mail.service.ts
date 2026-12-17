@@ -28,6 +28,7 @@ import {
 } from '@guangmo/database';
 import {
   replyIntent,
+  type RiskResolution,
   formatReplySubject,
   outreachMailConfig,
   pickRandomEasternSendTime,
@@ -608,6 +609,8 @@ export class MailService {
         rootId: replies.rootId,
         sender: replies.sender,
         body: replies.body,
+        resolution: replies.resolution,
+        unsubscribed: sql<boolean>`exists (select 1 from outreach_unsubscribes u where u.recipient = outreach_replies.sender)`,
         intentText: sql<string>`coalesce(nullif(${replies.original}->>'text',''),${replies.body})`,
         subject: sql<
           string | null
@@ -761,6 +764,7 @@ export class MailService {
         subject: sql<string>`coalesce(nullif(${replies.original}->>'subject', ''), ${messages.subject})`,
         receivedAt: replies.receivedAt,
         excerpt: sql<string>`left(${replies.body}, 240)`,
+        resolution: replies.resolution,
         intentText: sql<string>`coalesce(nullif(${replies.original}->>'text',''),${replies.body})`,
         category: replies.category,
         ownerId: replies.ownerId,
@@ -923,6 +927,8 @@ export class MailService {
           id: replies.id,
           sender: replies.sender,
           body: replies.body,
+          resolution: replies.resolution,
+          unsubscribed: sql<boolean>`exists (select 1 from outreach_unsubscribes u where u.recipient = outreach_replies.sender)`,
           original: replies.original,
           receivedAt: replies.receivedAt,
           category: replies.category,
@@ -963,6 +969,8 @@ export class MailService {
       ...threadReplies.map((item) => ({
         kind: 'inbound' as const,
         intent: replyIntent(item.original?.text || item.body),
+        resolution: item.resolution,
+        unsubscribed: item.unsubscribed,
         id: item.id,
         sender: item.sender,
         recipient: reply.mailbox,
@@ -1234,6 +1242,50 @@ export class MailService {
       original: { subject, text, html, truncated: false },
       savedExcerpt: '',
     };
+  }
+
+  async resolveRisk(
+    product: string,
+    id: string,
+    actor: { id: string; name: string },
+    input: Pick<RiskResolution, 'result' | 'note'>,
+  ) {
+    return this.database.db.transaction(async (tx) => {
+      const [item] = await tx
+        .select({
+          resolution: replies.resolution,
+          sender: replies.sender,
+          body: replies.body,
+          original: replies.original,
+        })
+        .from(replies)
+        .innerJoin(messages, eq(messages.id, replies.rootId))
+        .where(and(eq(messages.product, product), eq(replies.id, id)))
+        .for('update', { of: replies });
+      if (!item) throw new NotFoundException('回信不存在');
+      if (item.resolution)
+        throw new ConflictException('此回信已处理，请刷新查看记录');
+      const intent = replyIntent(item.original?.text || item.body);
+      if (!intent.complaint && !intent.removal)
+        throw new BadRequestException('没有待核查的投诉或移除请求');
+      if (input.result === '已退订并移除营销名单') {
+        const [blocked] = await tx
+          .select({ recipient: unsubscribes.recipient })
+          .from(unsubscribes)
+          .where(eq(unsubscribes.recipient, item.sender))
+          .limit(1)
+          .for('share');
+        if (!blocked) throw new ConflictException('请先为回信地址登记退订');
+      }
+      const resolution = {
+        ...input,
+        actorId: actor.id,
+        actorName: actor.name,
+        at: new Date().toISOString(),
+      };
+      await tx.update(replies).set({ resolution }).where(eq(replies.id, id));
+      return resolution;
+    });
   }
 
   async reviewReply(

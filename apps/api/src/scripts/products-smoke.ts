@@ -152,11 +152,55 @@ try {
     })),
   );
   const detail = await json<{
-    messages: { recipient: string; unsubscribed: boolean }[];
+    messages: { id: string; recipient: string; unsubscribed: boolean }[];
   }>(`${outreachPath}/creators/${manual.creator.id}`, operator);
   assert.equal(detail.messages.length, 2);
   for (const message of detail.messages)
     assert.equal(message.unsubscribed, message.recipient === blocked);
+  const [risk] = await db
+    .insert(outreach.replies)
+    .values({
+      rootId: detail.messages.find((message) => !message.unsubscribed)!.id,
+      externalId: prefix,
+      sender: blocked,
+      receivedAt: new Date(),
+      body: 'Please remove me from your mailing list.',
+    })
+    .returning();
+  const resolvePath = `${outreachPath}/inbox/${risk!.id}/resolve`;
+  const resolution = { result: '已退订并移除营销名单', note: '已核查' };
+  for (const cookie of [viewer, empty])
+    assert.equal(
+      (await request(resolvePath, cookie, 'POST', resolution)).status,
+      403,
+    );
+  assert.equal(
+    (
+      await request(
+        resolvePath.replace(products[0]!, products[1]!),
+        admin,
+        'POST',
+        resolution,
+      )
+    ).status,
+    404,
+  );
+  const attempts = await Promise.all(
+    [1, 2].map(() => request(resolvePath, operator, 'POST', resolution)),
+  );
+  assert.deepEqual(
+    attempts.map((response) => response.status).sort(),
+    [201, 409],
+  );
+  const checked = await json<{
+    replies: {
+      resolution: { actorId: string; note: string };
+      unsubscribed: boolean;
+    }[];
+  }>(`${outreachPath}/creators/${manual.creator.id}`, operator);
+  assert.equal(checked.replies[0]?.resolution.actorId, users[1]);
+  assert.equal(checked.replies[0]?.resolution.note, resolution.note);
+  assert.equal(checked.replies[0]?.unsubscribed, true);
   const repeated = await json<typeof manual>(
     outreachPath + '/creators',
     operator,
@@ -528,6 +572,9 @@ try {
       );
     await db.delete(auth.user).where(inArray(auth.user.id, users));
   }
+  await db
+    .delete(outreach.replies)
+    .where(eq(outreach.replies.externalId, prefix));
   await db
     .delete(outreach.messages)
     .where(inArray(outreach.messages.product, products));

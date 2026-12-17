@@ -338,14 +338,18 @@ export function CreatorDetail({
           {creator && canEdit && (
             <Button
               size="sm"
-              aria-expanded={composing}
+              disabled={creator.unsubscribed}
+              title={
+                creator.unsubscribed ? '收件人已退订，无法写邮件' : undefined
+              }
+              aria-expanded={composing && !creator.unsubscribed}
               aria-controls={composing ? composeId : undefined}
               onClick={() => {
                 setTab('mail');
                 setComposing((open) => !open);
               }}
             >
-              {composing ? '收起写信' : '写邮件'}
+              {composing && !creator.unsubscribed ? '收起写信' : '写邮件'}
             </Button>
           )}
           {creator && canEdit && (
@@ -438,7 +442,7 @@ export function CreatorDetail({
 
             {tab === 'mail' && (
               <div className="space-y-3">
-                {canEdit && composing && (
+                {canEdit && !creator.unsubscribed && composing && (
                   <div id={composeId}>
                     {needsEmailFirst ? (
                       <ContactSection
@@ -480,7 +484,7 @@ export function CreatorDetail({
                 {!messages?.length ? (
                   <div className="rounded-md border bg-muted/30 px-3 py-4 text-center text-xs text-muted-foreground">
                     还没有给这位创作者发过邮件。
-                    {canEdit && !composing && (
+                    {canEdit && !creator.unsubscribed && !composing && (
                       <Button
                         variant="link"
                         size="sm"
@@ -1408,10 +1412,7 @@ function MailRecord({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <Badge variant="success">已收到回复</Badge>
-                <IntentBadges
-                  intent={reply.intent}
-                  suppressed={mail.unsubscribed}
-                />
+                <IntentBadges reply={reply} base={base} writable={writable} />
                 {reply.category && (
                   <Badge
                     variant={

@@ -25,6 +25,7 @@ import type {
   OutreachFollowupPlan,
   OutreachStatus,
   ReplyCategory,
+  RiskResolution,
   YouTubeSource,
 } from '@guangmo/contracts';
 import { products } from './products.js';
@@ -242,6 +243,7 @@ export const replies = pgTable(
     sender: text('sender').notNull(),
     body: text('body').notNull(),
     original: jsonb('original').$type<OutreachReplyOriginal>(),
+    resolution: jsonb('resolution').$type<RiskResolution>(),
     receivedAt: time('received_at').notNull(),
     category: text('category').$type<ReplyCategory>(),
     ownerId: text('owner_id'),
