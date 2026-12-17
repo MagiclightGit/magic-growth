@@ -1,3 +1,4 @@
+import { IntentBadges } from './intent-badges';
 import {
   useId,
   useLayoutEffect,
@@ -1340,6 +1341,18 @@ function MailRecord({
       },
     });
   }
+  const followupLabel =
+    second?.status === 'sent'
+      ? '自动跟进已完成'
+      : replies.length
+        ? '自动跟进已停止（收到回复）'
+        : mail.unsubscribed
+          ? '自动跟进已停止（退订）'
+          : mail.followupsStoppedAt ||
+              mail.status === 'stopped' ||
+              followups.some((f) => f.status === 'stopped')
+            ? '自动跟进已停止'
+            : null;
   const showRetry =
     admin && currentMailbox && mail.status === 'failed' && !mail.unsubscribed;
   return (
@@ -1348,7 +1361,7 @@ function MailRecord({
         <Badge variant={mailStatus[mail.status][1]}>
           {mailStatus[mail.status][0]}
         </Badge>
-        {mail.unsubscribed && <Badge variant="neutral">收件人已退订</Badge>}
+        {mail.unsubscribed && <Badge variant="danger">收件人已退订</Badge>}
         {mail.replyToReplyId ? (
           <Badge variant="info">同线程回复</Badge>
         ) : (
@@ -1362,8 +1375,8 @@ function MailRecord({
           </Badge>
         )}
         {mail.automaticFollowups && (
-          <Badge variant={mail.followupsStoppedAt ? 'neutral' : 'info'}>
-            {mail.followupsStoppedAt ? '自动跟进已停止' : '自动跟进已配置'}
+          <Badge variant={followupLabel ? 'neutral' : 'info'}>
+            {followupLabel ?? '自动跟进已配置'}
           </Badge>
         )}
         <h4 className="min-w-0 font-medium break-all">{mail.subject}</h4>
@@ -1395,8 +1408,20 @@ function MailRecord({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
                 <Badge variant="success">已收到回复</Badge>
+                <IntentBadges
+                  intent={reply.intent}
+                  suppressed={mail.unsubscribed}
+                />
                 {reply.category && (
-                  <Badge variant="neutral">{reply.category}</Badge>
+                  <Badge
+                    variant={
+                      reply.category === '退订' || reply.category === '拒绝'
+                        ? 'danger'
+                        : 'neutral'
+                    }
+                  >
+                    {reply.category}
+                  </Badge>
                 )}
                 <span className="min-w-0 text-xs break-all text-muted-foreground tabular-nums">
                   {reply.sender} · {dateTime(reply.receivedAt)}
@@ -1446,6 +1471,7 @@ function MailRecord({
           {mail.status === 'queued' && (
             <>
               <Button
+                disabled={mail.unsubscribed}
                 variant="outline"
                 size="sm"
                 onClick={() => setAction('send-now')}
@@ -1462,19 +1488,15 @@ function MailRecord({
               </Button>
             </>
           )}
-          {admin &&
-            mail.automaticFollowups &&
-            !mail.followupsStoppedAt &&
-            !replies.length &&
-            second?.status !== 'sent' && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() => setAction('stop-followups')}
-              >
-                停止自动跟进
-              </Button>
-            )}
+          {admin && mail.automaticFollowups && !followupLabel && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setAction('stop-followups')}
+            >
+              停止自动跟进
+            </Button>
+          )}
           {!mail.parentId &&
             !mail.automaticFollowups &&
             currentMailbox &&

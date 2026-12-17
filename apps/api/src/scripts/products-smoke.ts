@@ -133,6 +133,30 @@ try {
   );
   assert.equal(manual.duplicate, false);
   assert.equal(manual.creator.link, creatorInput.link);
+  // The suppression flag must correlate with each recipient, even on the same creator.
+  const testMailbox = `${prefix}@example.invalid`;
+  const blocked = `blocked-${prefix}@example.invalid`;
+  await db
+    .insert(outreach.unsubscribes)
+    .values({ mailbox: testMailbox, recipient: blocked });
+  await db.insert(outreach.messages).values(
+    [blocked, `allowed-${prefix}@example.invalid`].map((recipient) => ({
+      product: products[0]!,
+      creatorId: manual.creator.id,
+      actorId: users[1]!,
+      mailbox: testMailbox,
+      recipient,
+      subject: 'Fixture',
+      body: 'Fixture',
+      status: 'stopped' as const,
+    })),
+  );
+  const detail = await json<{
+    messages: { recipient: string; unsubscribed: boolean }[];
+  }>(`${outreachPath}/creators/${manual.creator.id}`, operator);
+  assert.equal(detail.messages.length, 2);
+  for (const message of detail.messages)
+    assert.equal(message.unsubscribed, message.recipient === blocked);
   const repeated = await json<typeof manual>(
     outreachPath + '/creators',
     operator,
@@ -504,6 +528,12 @@ try {
       );
     await db.delete(auth.user).where(inArray(auth.user.id, users));
   }
+  await db
+    .delete(outreach.messages)
+    .where(inArray(outreach.messages.product, products));
+  await db
+    .delete(outreach.unsubscribes)
+    .where(eq(outreach.unsubscribes.mailbox, `${prefix}@example.invalid`));
   await db
     .delete(outreach.creators)
     .where(inArray(outreach.creators.product, products));

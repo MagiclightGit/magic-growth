@@ -27,6 +27,7 @@ import {
   outreach,
 } from '@guangmo/database';
 import {
+  replyIntent,
   formatReplySubject,
   outreachMailConfig,
   pickRandomEasternSendTime,
@@ -594,7 +595,7 @@ export class MailService {
     const rows = await db
       .select({
         ...getTableColumns(messages),
-        unsubscribed: sql<boolean>`exists (select 1 from ${unsubscribes} where ${unsubscribes.recipient} = ${messages.recipient})`,
+        unsubscribed: sql<boolean>`exists (select 1 from outreach_unsubscribes u where u.recipient = outreach_messages.recipient)`,
       })
       .from(messages)
       .where(
@@ -607,6 +608,7 @@ export class MailService {
         rootId: replies.rootId,
         sender: replies.sender,
         body: replies.body,
+        intentText: sql<string>`coalesce(nullif(${replies.original}->>'text',''),${replies.body})`,
         subject: sql<
           string | null
         >`nullif(${replies.original}->>'subject', '')`,
@@ -680,7 +682,10 @@ export class MailService {
           checkedAt,
         }),
       ),
-      replies: messageReplies,
+      replies: messageReplies.map(({ intentText, ...r }) => ({
+        ...r,
+        intent: replyIntent(intentText),
+      })),
     };
   }
 
@@ -756,10 +761,11 @@ export class MailService {
         subject: sql<string>`coalesce(nullif(${replies.original}->>'subject', ''), ${messages.subject})`,
         receivedAt: replies.receivedAt,
         excerpt: sql<string>`left(${replies.body}, 240)`,
+        intentText: sql<string>`coalesce(nullif(${replies.original}->>'text',''),${replies.body})`,
         category: replies.category,
         ownerId: replies.ownerId,
         ownerName: auth.user.name,
-        unsubscribed: sql<boolean>`exists (select 1 from ${unsubscribes} where ${unsubscribes.recipient} = ${replies.sender})`,
+        unsubscribed: sql<boolean>`exists (select 1 from outreach_unsubscribes u where u.recipient = outreach_replies.sender)`,
       })
       .from(replies)
       .innerJoin(messages, eq(messages.id, replies.rootId))
@@ -813,7 +819,7 @@ export class MailService {
       )
       .orderBy(desc(messages.createdAt), desc(messages.id));
 
-    return rows.map((row) => {
+    return rows.map(({ intentText, ...row }) => {
       const matching = outboundReplies.filter(
         (item) =>
           item.status !== 'stopped' &&
@@ -825,6 +831,7 @@ export class MailService {
       return {
         ...row,
         receivedAt: row.receivedAt.toISOString(),
+        intent: replyIntent(intentText),
         replyCount: matching.length,
         latestOperatorReply: latest
           ? {
@@ -867,7 +874,7 @@ export class MailService {
         rootBody: messages.body,
         rootRecipient: messages.recipient,
         rootSentAt: messages.sentAt,
-        unsubscribed: sql<boolean>`exists (select 1 from ${unsubscribes} where ${unsubscribes.recipient} = ${replies.sender})`,
+        unsubscribed: sql<boolean>`exists (select 1 from outreach_unsubscribes u where u.recipient = outreach_replies.sender)`,
       })
       .from(replies)
       .innerJoin(messages, eq(messages.id, replies.rootId))
@@ -955,6 +962,7 @@ export class MailService {
     const items: OutreachThreadItem[] = [
       ...threadReplies.map((item) => ({
         kind: 'inbound' as const,
+        intent: replyIntent(item.original?.text || item.body),
         id: item.id,
         sender: item.sender,
         recipient: reply.mailbox,
@@ -1239,7 +1247,7 @@ export class MailService {
       const [item] = await tx
         .select({
           ownerId: replies.ownerId,
-          recipient: messages.recipient,
+          recipient: replies.sender,
           mailbox: messages.mailbox,
         })
         .from(replies)

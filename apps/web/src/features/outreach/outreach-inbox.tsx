@@ -1,3 +1,4 @@
+import { IntentBadges } from './intent-badges';
 import { useMemo, useState } from 'react';
 import {
   useInfiniteQuery,
@@ -480,6 +481,10 @@ export function OutreachInbox({
                           <Badge variant={categoryVariant(row.category)}>
                             {row.category ?? '待分类'}
                           </Badge>
+                          <IntentBadges
+                            intent={row.intent}
+                            suppressed={row.unsubscribed}
+                          />
                           {row.country && (
                             <Badge variant="neutral" className="text-[11px]">
                               {formatCountryLabel(row.country)}
@@ -673,6 +678,10 @@ export function OutreachInbox({
                               <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b pb-2">
                                 <div className="flex flex-wrap items-center gap-1.5">
                                   <Badge variant="success">创作者来信</Badge>
+                                  <IntentBadges
+                                    intent={item.intent}
+                                    suppressed={activeRow.unsubscribed}
+                                  />
                                   <span className="text-xs font-medium text-foreground">
                                     {item.sender}
                                   </span>

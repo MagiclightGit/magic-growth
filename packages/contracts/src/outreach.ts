@@ -576,6 +576,7 @@ export const replyCategory = z.enum([
 export type ReplyCategory = z.infer<typeof replyCategory>;
 
 export type OutreachInboxItem = {
+  intent?: ReturnType<typeof import('./outreach-intent.js').replyIntent>;
   id: string;
   rootId: string;
   creatorId: string;
@@ -617,6 +618,7 @@ export type OutreachMailPreview = {
 };
 
 export type OutreachThreadInboundItem = {
+  intent?: ReturnType<typeof import('./outreach-intent.js').replyIntent>;
   kind: 'inbound';
   id: string;
   sender: string;
@@ -780,6 +782,7 @@ export type OutreachMessage = {
   checkedAt: string | null;
 };
 export type OutreachReply = {
+  intent?: ReturnType<typeof import('./outreach-intent.js').replyIntent>;
   id: string;
   sender: string;
   body: string;

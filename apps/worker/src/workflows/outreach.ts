@@ -18,6 +18,7 @@ import {
   type Database,
 } from '@guangmo/database';
 import {
+  replyIntent,
   isWithinEasternSendWindow,
   outreachMailConfig,
   pickRandomEasternSendTime,
@@ -27,7 +28,6 @@ import {
   ResendOutreach,
   ResendError,
   buildThreadHeaders,
-  isUnsubscribe,
   normalizeRfcMessageId,
   replyAddress,
   replyMessageId,
@@ -400,6 +400,14 @@ async function pollReplies(
       }
       if (!roots.size) continue;
       const body = (full.text ?? '').replaceAll('\0', '').slice(0, 4000);
+      const { unsubscribe } = replyIntent(
+        full.text?.trim() ||
+          full.html
+            ?.split(/<blockquote\b/iu, 1)[0]
+            ?.replace(/<[^>]*>/g, ' ')
+            .replaceAll('&nbsp;', ' ') ||
+          body,
+      );
       const inboundMessageId = replyMessageId(full.headers, full.message_id);
       await db.transaction(async (tx) => {
         for (const [rootId, mailbox] of roots) {
@@ -411,6 +419,7 @@ async function pollReplies(
               messageId: inboundMessageId,
               sender,
               body,
+              category: unsubscribe ? '退订' : undefined,
               original: replyOriginal(
                 full.subject ?? undefined,
                 full.text,
@@ -433,11 +442,17 @@ async function pollReplies(
                 inArray(messages.status, ['queued', 'failed']),
               ),
             );
-          if (isUnsubscribe(body))
+          if (unsubscribe)
             await tx
               .insert(unsubscribes)
               .values({ mailbox, recipient: sender })
               .onConflictDoNothing();
+          await tx
+            .update(messages)
+            .set({ followupsStoppedAt: new Date() })
+            .where(
+              and(eq(messages.id, rootId), isNull(messages.followupsStoppedAt)),
+            );
         }
       });
     }
@@ -626,7 +641,7 @@ async function dispatch(db: Database, resend: ResendOutreach, job: Mail) {
         .from(messages)
         .where(eq(messages.id, job.parentId));
       if (root?.stoppedAt) {
-        await update('stopped', '管理员已停止自动跟进');
+        await update('stopped', '原线程已停止自动跟进');
         return;
       }
     }
@@ -1053,7 +1068,9 @@ async function pollGmailReplies(
       if (roots.size !== 1) continue;
     }
     if (!roots.size) continue;
-
+    const { unsubscribe } = replyIntent(
+      received.original?.text || received.body,
+    );
     await db.transaction(async (tx) => {
       for (const [mailId, messageId] of repairedIds) {
         await tx
@@ -1070,6 +1087,7 @@ async function pollGmailReplies(
             messageId: received.messageId ?? null,
             sender: received.sender,
             body: received.body,
+            category: unsubscribe ? '退订' : undefined,
             original: received.original,
             receivedAt: received.receivedAt,
           })
@@ -1088,12 +1106,18 @@ async function pollGmailReplies(
               inArray(messages.status, ['queued', 'failed']),
             ),
           );
-        if (isUnsubscribe(received.body)) {
+        if (unsubscribe) {
           await tx
             .insert(unsubscribes)
             .values({ mailbox: mailbox.address, recipient: received.sender })
             .onConflictDoNothing();
         }
+        await tx
+          .update(messages)
+          .set({ followupsStoppedAt: new Date() })
+          .where(
+            and(eq(messages.id, rootId), isNull(messages.followupsStoppedAt)),
+          );
       }
     });
   }
@@ -1232,7 +1256,7 @@ async function dispatchGmail(
         .from(messages)
         .where(eq(messages.id, job.parentId));
       if (root?.stoppedAt) {
-        await update('stopped', '管理员已停止自动跟进');
+        await update('stopped', '原线程已停止自动跟进');
         return;
       }
     }

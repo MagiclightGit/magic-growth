@@ -210,13 +210,6 @@ export function replyAddress(from: string) {
   return (from.match(/<([^<>]+)>\s*$/)?.[1] ?? from).trim().toLowerCase();
 }
 
-export function isUnsubscribe(text: string) {
-  const firstLine = text.trim().split(/\r?\n/, 1)[0] ?? '';
-  return /^(?:unsubscribe|stop|退订|取消订阅|please unsubscribe me|please stop (?:emailing|contacting) me)[.!。！]?$/iu.test(
-    firstLine.trim(),
-  );
-}
-
 export function replyReferences(headers: Record<string, string>) {
   return new Set(
     Object.entries(headers).flatMap(([name, value]) =>
