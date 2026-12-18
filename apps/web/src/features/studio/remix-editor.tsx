@@ -1,6 +1,7 @@
 import { VideoComparison } from './video-comparison';
 import { TikTokImport } from './tiktok-import';
-import { useState } from 'react';
+import { useRef, useState } from 'react';
+import { RemixReferences, ReferenceList } from './remix-references';
 import { CloneLinks } from './clone-links';
 import { useMutation, useQuery } from '@tanstack/react-query';
 import { Copy, Undo2, Wand2 } from 'lucide-react';
@@ -8,6 +9,9 @@ import { toast } from 'sonner';
 import {
   remixDurations,
   remixIssue,
+  remixReferenceIssue,
+  remixTokens,
+  type RemixReference,
   videoRemixInput,
   type RemixConfig,
   type StudioCloneRun,
@@ -135,6 +139,12 @@ function Editor({
   );
   const [title, setTitle] = useState(reuse?.title ?? '');
   const [prompt, setPrompt] = useState(reuse?.requirements ?? '');
+  const [references, setReferences] = useState<RemixReference[]>(
+    reuse?.remixReferences ?? [],
+  );
+  const [adding, setAdding] = useState(false);
+  const editor = useRef<HTMLTextAreaElement>(null);
+  const [showMentions, setShowMentions] = useState(false);
   const [undo, setUndo] = useState<string>();
   const [modelId, setModel] = useState(reuse?.generationModel);
   const model =
@@ -151,7 +161,47 @@ function Editor({
   const ratios = out.ratios.length ? out.ratios : ['auto'];
   const aspect =
     ratio && ratios.includes(ratio) ? ratio : out.defaultRatio || 'auto';
-  const times = remixDurations(model, definition, source?.duration ?? 0);
+  const times = remixDurations(
+    model,
+    definition,
+    source?.duration ?? 0,
+    references,
+  );
+  function mention(token: string) {
+    setShowMentions(false);
+    const el = editor.current;
+    if (!el) return;
+    const prefix =
+      prompt.slice(0, el.selectionStart).replace(/@$/, '') + token + ' ';
+    const next = prefix + prompt.slice(el.selectionEnd);
+    if (next.length > model.prompt.maxLength)
+      return toast.error('提示词过长，请先精简');
+    setPrompt(next);
+    setUndo(undefined);
+    requestAnimationFrame(() => {
+      el.focus();
+      el.setSelectionRange(prefix.length, prefix.length);
+    });
+  }
+  function remove(index: number) {
+    const before = remixTokens(references);
+    const remaining = references.filter((_, i) => i !== index);
+    const after = remixTokens(remaining);
+    const updated = prompt.replace(/@(image|video|audio)\d+\b/gi, (token) => {
+      const i = before.indexOf(token.toLowerCase());
+      return i === index ? '' : i > index ? after[i - 1]! : token;
+    });
+    if (
+      updated !== prompt &&
+      !window.confirm(
+        '删除素材会移除提示词中对应的引用并更新其他编号，确认删除？',
+      )
+    )
+      return;
+    setReferences(remaining);
+    setPrompt(updated);
+    setUndo(undefined);
+  }
   const duration =
     seconds && times.includes(seconds)
       ? seconds
@@ -215,6 +265,7 @@ function Editor({
     schemaVersion: config.schemaVersion,
     title,
     sourceVideoUrl: source?.url,
+    references,
     durationSec: source?.duration,
     prompt,
     model: model.modelId,
@@ -223,6 +274,8 @@ function Editor({
     seconds: duration,
   });
   const issue =
+    remixReferenceIssue(model, references, source?.duration ?? 0, prompt) ||
+    (!times.length && '输入总时长过长，请缩短视频或减少参考素材') ||
     (source && mediaIssue(source)) ||
     (input.success
       ? remixIssue(config, input.data)
@@ -234,7 +287,7 @@ function Editor({
     onSuccess: onCreated,
     retry: false,
   });
-  const busy = submit.isPending || upload.isPending;
+  const busy = submit.isPending || upload.isPending || adding;
   return (
     <fieldset disabled={busy} className="min-w-0 space-y-4">
       <div className="grid min-w-0 gap-4 xl:grid-cols-[minmax(0,2fr)_minmax(0,3fr)]">
@@ -307,6 +360,17 @@ function Editor({
           </label>
         </div>
         <div className="min-w-0 space-y-2">
+          <RemixReferences
+            product={product}
+            model={model}
+            items={references}
+            onChange={setReferences}
+            onBusy={setAdding}
+            seconds={source?.duration ?? 0}
+            remove={remove}
+            mention={mention}
+            disabled={busy}
+          />
           <div className="flex justify-between gap-2">
             <label htmlFor="remix-prompt" className="font-medium">
               改编提示词（必填）
@@ -345,15 +409,40 @@ function Editor({
           </div>
           <Textarea
             id="remix-prompt"
+            ref={editor}
             className="min-h-40"
             value={prompt}
             maxLength={model.prompt.maxLength}
             onChange={(e) => {
               setPrompt(e.target.value);
+              setShowMentions(
+                e.target.value[e.target.selectionStart - 1] === '@',
+              );
               setUndo(undefined);
             }}
-            placeholder="写清楚保留什么、改变什么，以及不希望出现的内容。也可以点击上方示例，再按需求修改。"
+            onKeyDown={(e) => {
+              if (e.key === 'Escape') setShowMentions(false);
+            }}
+            placeholder="输入 @ 引用素材，例如：保留 @video1 的运镜，将图案替换成 @image1。"
           />
+          {showMentions && (
+            <div
+              className="flex max-h-28 flex-wrap gap-1 overflow-auto rounded-md border p-1"
+              aria-label="引用素材"
+            >
+              {['@video1', ...remixTokens(references)].map((token) => (
+                <Button
+                  key={token}
+                  type="button"
+                  size="xs"
+                  variant="secondary"
+                  onClick={() => mention(token)}
+                >
+                  {token}
+                </Button>
+              ))}
+            </div>
+          )}
           <p className="text-xs text-muted-foreground">
             示例会追加到已有文字之后。建议一次只改变一个重点，方便对比效果。
           </p>
@@ -496,6 +585,12 @@ export function RemixDetail({
           </div>
         </div>
       )}
+      {!!run.remixReferences?.length && (
+        <div className="space-y-2">
+          <p className="font-medium">参考素材</p>
+          <ReferenceList items={run.remixReferences} />
+        </div>
+      )}
       {run.generationErrorMessage && (
         <p role="alert" className="text-destructive">
           {run.generationErrorMessage}
@@ -532,7 +627,9 @@ export function RemixDetail({
           run.stage !== 'unknown' &&
           run.generationStatus !== 'queued' && (
             <Button variant="outline" onClick={reuse}>
-              复用原片与提示词
+              {run.remixReferences?.length
+                ? '复用原片、素材与提示词'
+                : '复用原片与提示词'}
             </Button>
           )}
         {(run.videoId || run.outputVideoUrl) && (

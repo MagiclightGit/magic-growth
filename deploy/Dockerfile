@@ -22,6 +22,9 @@ RUN test -f /out/api/dist/main.js \
  && test -f /out/worker/node_modules/@guangmo/agent/dist/index.js
 
 FROM node:24-bookworm-slim AS api
+RUN apt-get -o Acquire::Retries=4 update \
+ && apt-get -o Acquire::Retries=4 install -y --no-install-recommends ffmpeg \
+ && rm -rf /var/lib/apt/lists/* && ffprobe -version
 ENV NODE_ENV=production
 WORKDIR /app
 COPY --from=build --chown=node:node /out/api/node_modules ./node_modules

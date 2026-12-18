@@ -14,6 +14,7 @@ import {
 } from 'drizzle-orm/pg-core';
 import type {
   MagicLightRegion,
+  RemixReference,
   StudioCategory,
   StudioCloneGenerationStatus,
   StudioCloneProductImage,
@@ -513,6 +514,17 @@ export const studioMagiclightConnections = pgTable(
   },
 );
 
+export const studioRemixUploads = pgTable('studio_remix_uploads', {
+  url: text('url').primaryKey(),
+  product: text('product')
+    .notNull()
+    .references(() => products.id),
+  metadata: jsonb('metadata').$type<RemixReference>().notNull(),
+  createdAt: timestamp('created_at', { withTimezone: true })
+    .notNull()
+    .defaultNow(),
+});
+
 export const studioCloneRuns = pgTable(
   'studio_clone_runs',
   {
@@ -523,6 +535,10 @@ export const studioCloneRuns = pgTable(
     remoteTaskId: text('remote_task_id').notNull().unique(),
     title: text('title').notNull().default(''),
     sourceVideoUrl: text('source_video_url').notNull(),
+    remixReferences: jsonb('remix_references')
+      .$type<RemixReference[]>()
+      .notNull()
+      .default([]),
     trimStartSec: doublePrecision('trim_start_sec').notNull().default(0),
     trimEndSec: doublePrecision('trim_end_sec').notNull().default(15),
     durationSec: doublePrecision('duration_sec'),

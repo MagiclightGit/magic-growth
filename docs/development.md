@@ -272,6 +272,10 @@ pnpm feishu:intake -- reply --message-id <om_xxx> --markdown "已提交 PR，待
 
 选择具体产品 → 爆款复刻 → 视频改编。管理员或获授权的 operator 可上传一条原片（上限 60 MB，另受模型限制），填写提示词并确认使用专属账号积分；viewer 只读。模型及输出选项取自该 MagicLight 连接的 `/api/toolbox/config`。不支持的模型不展示，不预估积分；账号需要有工具箱权限和余额。原片放在产品独立的 CDN 路径下。复用原片与提示词会创建新的付费任务。
 
+参考素材（选填）：需先执行 `pnpm db:migrate` 应用 `0046`，本地 API 需要可执行的 `ffprobe`（FFmpeg），生产 API 镜像内置。拖放或多选图片、视频、音频；模型动态约束类型、数量、大小、尺寸、时长，单文件仍有 60 MB 服务上限。原片占 `@video1`，附加视频从 `@video2` 开始，图片、音频分别从 `@image1` 和 `@audio1` 开始。输入 `@` 选材或点击编号；删除时确认更新提示词编号。切换模型不会静默移除素材。
+
+`studio_remix_uploads` 记录产品和服务端探测元数据；创建时重新核验产品归属和配置。`studio_clone_runs.remix_references` 按顺序保存任务快照，旧记录默认空数组。任务详情可预览、复用。图片和视频通过 `urls` 提交，音频通过 `referenceAudioUrls` 和 `referenceAudioAssets` 提交。移除仅从编辑列表移除，不删除 CDN 文件。
+
 复用 `studio_clone_runs`，`remoteTaskId` 用 `v2v:<配置版本>:<请求 UUID>` 标识工作流，`generationTaskId` 保存工具箱记录 ID。Worker 复查权限后调用 `/api/animated-image/create`，通过 `/api/animated-image/query` 按 ID 查单，核对源视频后事务入库。提交结果不确定时不自动重发，先到工具箱核实。该模式不生成分镜、不套用分镜质检，不会自动发布。原有拆解任务继续走 video-clone。
 
 ### 爆款复刻 · TikTok 原片导入

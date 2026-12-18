@@ -50,6 +50,7 @@ export async function reconcileRemix(
       schemaVersion: Number(row.remoteTaskId.split(':')[1]),
       title: row.title,
       sourceVideoUrl: row.sourceVideoUrl,
+      references: row.remixReferences,
       durationSec: row.durationSec,
       prompt: row.requirements,
       model: row.generationModel,

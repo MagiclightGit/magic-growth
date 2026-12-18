@@ -9,10 +9,12 @@ import { and, desc, eq, sql, inArray } from 'drizzle-orm';
 import { growth, studio } from '@guangmo/database';
 import {
   remixIssue,
+  remixReferenceIssue,
   type TikTokInput,
   type VideoRemixInput,
 } from '@guangmo/contracts';
 import { getRemixConfig } from '@guangmo/agent';
+import { inspectRemixMedia } from './remix-media.js';
 import type {
   StudioCategory,
   SelectCloneRevisionInput,
@@ -56,6 +58,7 @@ function transportRun(
     remoteTaskId: row.remoteTaskId,
     title: row.title,
     sourceVideoUrl: row.sourceVideoUrl,
+    remixReferences: row.remixReferences,
     trimStartSec: row.trimStartSec,
     trimEndSec: row.trimEndSec,
     durationSec: row.durationSec,
@@ -282,6 +285,42 @@ export class StudioCloneService {
       return row!;
     });
   }
+  async uploadRemixReference(
+    product: string,
+    modelId: string,
+    ext: string,
+    buffer: Buffer,
+  ) {
+    await this.access.require(product, true);
+    const { meta, contentType } = await inspectRemixMedia(buffer, ext);
+    const { url } = await this.magicLight.withSession(async (session) => {
+      const config = await getRemixConfig(session.baseUrl, session.accessToken);
+      const model = config.models.find((item) => item.modelId === modelId);
+      if (!model) throw new BadRequestException('当前模型不可用，请刷新后重试');
+      const problem = remixReferenceIssue(
+        model,
+        [{ ...meta, url: `${session.cdnHost}/reference.${ext}` }],
+        0,
+      );
+      if (problem) throw new BadRequestException(problem);
+      return uploadMagicLightCloneMedia({
+        baseUrl: session.baseUrl,
+        accessToken: session.accessToken,
+        cdnHost: session.cdnHost,
+        region: session.region,
+        remixProduct: product,
+        buffer,
+        extension: ext,
+        contentType,
+      });
+    });
+    const metadata = { ...meta, url };
+    await this.database.db
+      .insert(studio.studioRemixUploads)
+      .values({ url, product, metadata });
+    return metadata;
+  }
+
   async remixConfig(product: string) {
     await this.access.require(product, true);
     return this.magicLight.withSession((s) =>
@@ -290,6 +329,32 @@ export class StudioCloneService {
   }
   async createRemix(input: VideoRemixInput, actor: string) {
     await this.access.require(input.product, true);
+    // Only trust metadata probed at upload, never the browser's duration or type.
+    if (input.references.length) {
+      const uploads = studio.studioRemixUploads;
+      const rows = await this.database.db
+        .select()
+        .from(uploads)
+        .where(
+          and(
+            eq(uploads.product, input.product),
+            inArray(
+              uploads.url,
+              input.references.map((r) => r.url),
+            ),
+          ),
+        );
+      const byUrl = new Map(rows.map((r) => [r.url, r.metadata]));
+      input = {
+        ...input,
+        references: input.references.map((r) => {
+          const stored = byUrl.get(r.url);
+          if (!stored || stored.type !== r.type)
+            throw new BadRequestException('参考素材无效，请在当前产品重新上传');
+          return stored;
+        }),
+      };
+    }
     const config = await this.magicLight.withSession(async (s) => {
       const prefix =
         s.cdnHost.replace(/\/+$/, '') + `/video-clone/remix/${input.product}/`;
@@ -314,6 +379,7 @@ export class StudioCloneService {
         remoteTaskId: `v2v:${input.schemaVersion}:${input.requestId}`,
         title: input.title,
         sourceVideoUrl: input.sourceVideoUrl,
+        remixReferences: input.references,
         trimEndSec: input.durationSec,
         durationSec: input.durationSec,
         requirements: input.prompt,

@@ -124,3 +124,26 @@ it('polls by record ID and checks source identity before returning a video', asy
   task.id = '2';
   await expect(poll()).rejects.toThrow('不匹配');
 });
+
+it('preserves the source first and separates visual and audio uploads without leaking metadata', () => {
+  const image = 'https://cdn.example.org/p.png',
+    audio = 'https://cdn.example.org/a.mp3',
+    video = 'https://cdn.example.org/v.mov';
+  const payload = remixPayload({
+    ...input,
+    references: [
+      { type: 'image', url: image, size: 42 },
+      { type: 'audio', url: audio, duration: 4, size: 45 },
+      { type: 'video', url: video, duration: 3, size: 52 },
+    ],
+  });
+  expect(payload.url).toBe(image);
+  expect(payload.urls).toEqual([
+    { type: 'video', url: input.sourceVideoUrl, duration: 7.3 },
+    { type: 'image', url: image },
+    { type: 'video', url: video, duration: 3 },
+  ]);
+  expect(payload.referenceAudioUrls).toEqual([audio]);
+  expect(payload.referenceAudioAssets).toEqual([{ url: audio, duration: 4 }]);
+  expect(remixPayload(input)).not.toHaveProperty('referenceAudioAssets');
+});

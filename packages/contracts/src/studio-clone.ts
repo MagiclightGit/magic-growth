@@ -1,3 +1,4 @@
+import type { RemixReference } from './video-remix.js';
 import { z } from 'zod';
 import { productId } from './products.js';
 import type { StudioQcReport } from './studio.js';
@@ -225,6 +226,7 @@ export type StudioCloneRun = {
   remoteTaskId: string;
   title: string;
   sourceVideoUrl: string;
+  remixReferences: RemixReference[];
   trimStartSec: number;
   trimEndSec: number;
   durationSec: number | null;

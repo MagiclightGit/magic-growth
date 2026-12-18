@@ -47,12 +47,28 @@ export async function getRemixConfig(
   return { schemaVersion, models };
 }
 export function remixPayload(input: VideoRemixInput) {
+  const audio = input.references
+    .filter((r) => r.type === 'audio')
+    .map(({ url, duration }) => ({ url, duration }));
+  const image = input.references.find((r) => r.type === 'image');
   return {
     creationMode: 'video_to_video',
     schemaVersion: input.schemaVersion,
     sourceVideoUrl: input.sourceVideoUrl,
+    ...(image ? { url: image.url } : {}),
+    ...(audio.length
+      ? {
+          referenceAudioUrls: audio.map((a) => a.url),
+          referenceAudioAssets: audio,
+        }
+      : {}),
     urls: [
       { type: 'video', url: input.sourceVideoUrl, duration: input.durationSec },
+      ...input.references
+        .filter((r) => r.type !== 'audio')
+        .map(({ type, url, duration }) =>
+          type === 'video' ? { type, url, duration } : { type, url },
+        ),
     ],
     image2videoPrompt: input.prompt,
     image2videoProType: input.model,

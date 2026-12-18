@@ -167,6 +167,7 @@ export class StudioController {
   @Post('videos/upload')
   @Roles('admin', 'operator')
   uploadPublishingMedia(
+    @Query('model') model: string | undefined,
     @Query('purpose') purpose: string | undefined,
     @Query('product') product: string,
     @Query('ext') ext: string,
@@ -175,6 +176,13 @@ export class StudioController {
     const body: unknown = req.body;
     if (!Buffer.isBuffer(body))
       throw new BadRequestException('请上传视频或封面文件');
+    if (purpose === 'remix-reference')
+      return this.clones.uploadRemixReference(
+        parse(productId, product),
+        parse(z.string().min(1).max(128), model),
+        parse(z.string().max(5), ext),
+        body,
+      );
     return this.clones.uploadPublishingMedia(
       parse(productId, product),
       parse(
