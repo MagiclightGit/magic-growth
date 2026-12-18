@@ -210,6 +210,12 @@ export const studioCloneGenerateInput = z.object({
 export type StudioCloneGenerateInput = z.infer<typeof studioCloneGenerateInput>;
 
 export type StudioCloneRunStatus = 'parsing' | 'ready' | 'failed';
+export const selectCloneRevisionInput = z.strictObject({
+  revisionId: z.uuid(),
+  currentRevisionId: z.uuid(),
+  revision: z.number().int().nonnegative(),
+});
+export type SelectCloneRevisionInput = z.infer<typeof selectCloneRevisionInput>;
 export type StudioCloneGenerationStatus =
   'idle' | 'queued' | 'ready' | 'failed';
 

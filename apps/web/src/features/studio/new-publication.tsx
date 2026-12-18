@@ -1,4 +1,5 @@
 import { useEffect, useState } from 'react';
+import { useSearchParams } from 'react-router';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Plus } from 'lucide-react';
 import { toast } from 'sonner';
@@ -44,10 +45,39 @@ async function upload(product: string, file: File) {
   return url;
 }
 
-export function NewPublication({ product, onQueued }: Props) {
-  const [open, setOpen] = useState(false);
+function publishable(v: StudioVideo, product: string) {
   return (
-    <Dialog open={open} onOpenChange={setOpen}>
+    v.product === product &&
+    v.currentRevision?.mediaUrl?.startsWith('https://') &&
+    v.productionState === 'ready' &&
+    !v.factStale &&
+    v.editorialStatus !== 'rejected' &&
+    v.qcReport?.passed !== false
+  );
+}
+
+export function NewPublication({ product, onQueued }: Props) {
+  const [params, setParams] = useSearchParams();
+  const videoId = params.get('video');
+  const detail = useQuery({
+    queryKey: ['studio-video', videoId],
+    queryFn: () =>
+      api<StudioVideo>(`/studio/videos/${encodeURIComponent(videoId!)}`),
+    enabled: Boolean(videoId),
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+  });
+  const [open, setOpen] = useState(false);
+  function changeOpen(next: boolean) {
+    setOpen(next);
+    if (!next && videoId) {
+      const copy = new URLSearchParams(params);
+      copy.delete('video');
+      setParams(copy, { replace: true });
+    }
+  }
+  return (
+    <Dialog open={open || Boolean(videoId)} onOpenChange={changeOpen}>
       <DialogTrigger asChild>
         <Button size="sm">
           <Plus />
@@ -62,27 +92,48 @@ export function NewPublication({ product, onQueued }: Props) {
             新视频先存入该产品的视频库，确认提交后才会发布。
           </DialogDescription>
         </DialogHeader>
-        <Composer
-          product={product}
-          onQueued={() => {
-            setOpen(false);
-            onQueued();
-          }}
-        />
+        {videoId && (detail.isPending || detail.isFetching) ? (
+          <p>正在加载成片…</p>
+        ) : videoId &&
+          (detail.error ||
+            !detail.data ||
+            !publishable(detail.data, product)) ? (
+          <p role="alert" className="text-sm text-status-warning-fg">
+            {detail.error?.message ||
+              '当前成片暂不可发布，请检查产品、视频状态和 QA 结果。'}
+          </p>
+        ) : (
+          <Composer
+            initialVideo={videoId ? detail.data : undefined}
+            product={product}
+            onQueued={() => {
+              changeOpen(false);
+              onQueued();
+            }}
+          />
+        )}
       </DialogContent>
     </Dialog>
   );
 }
 
-function Composer({ product, onQueued }: Props) {
+function Composer({
+  product,
+  onQueued,
+  initialVideo,
+}: Props & { initialVideo?: StudioVideo }) {
   const client = useQueryClient();
-  const [source, setSource] = useState<Source>('local');
-  const [video, setVideo] = useState<StudioVideo>();
+  const [source, setSource] = useState<Source>(
+    initialVideo ? 'library' : 'local',
+  );
+  const [video, setVideo] = useState<StudioVideo | undefined>(initialVideo);
   const [file, setFile] = useState<File>();
   const [localUrl, setLocalUrl] = useState('');
   const [link, setLink] = useState('');
   const [title, setTitle] = useState('');
-  const [cover, setCover] = useState<string | null>(null);
+  const [cover, setCover] = useState<string | null>(
+    initialVideo?.currentRevision?.coverUrl ?? null,
+  );
   const [duration, setDuration] = useState<number>();
   const [previewError, setPreviewError] = useState(false);
   useEffect(() => {
@@ -90,21 +141,13 @@ function Composer({ product, onQueued }: Props) {
   }, [localUrl]);
   const library = useQuery({
     queryKey: ['studio-videos', product, 'all', 'all'],
-    enabled: source === 'library',
+    enabled: source === 'library' && !video,
     queryFn: () =>
       api<StudioVideo[]>(
         `/studio/videos?product=${product}&status=all&origin=all`,
       ),
   });
-  const options = library.data?.filter(
-    (v) =>
-      v.product === product &&
-      v.currentRevision?.mediaUrl?.startsWith('https://') &&
-      v.productionState === 'ready' &&
-      !v.factStale &&
-      v.editorialStatus !== 'rejected' &&
-      v.qcReport?.passed !== false,
-  );
+  const options = library.data?.filter((v) => publishable(v, product));
   const save = useMutation({
     mutationFn: async () => {
       const mediaUrl =
@@ -181,7 +224,9 @@ function Composer({ product, onQueued }: Props) {
         <div className="min-w-0 space-y-3">
           {video ? (
             <div className="flex items-center justify-between gap-2">
-              <span className="truncate font-medium">{video.title}</span>
+              <span className="truncate font-medium">
+                {video.title} · v{video.currentRevision?.version}
+              </span>
               <Button
                 size="sm"
                 variant="outline"

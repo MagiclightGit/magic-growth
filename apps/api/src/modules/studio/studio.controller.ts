@@ -21,6 +21,7 @@ import {
   productId,
   studioCloneCreateInput,
   studioCloneGenerateInput,
+  selectCloneRevisionInput,
   studioCloneUpdateScriptInput,
   studioEditorialStatusSchema,
   studioEventFactUpdateInput,
@@ -586,6 +587,20 @@ export class StudioController {
     return this.clones.generate(
       parse(z.uuid(), id),
       parse(studioCloneGenerateInput, body ?? {}),
+      req.member.id,
+    );
+  }
+
+  @Post('clones/:id/select-revision')
+  @Roles('admin', 'operator')
+  selectCloneRevision(
+    @Param('id') id: string,
+    @Body() body: unknown,
+    @Req() req: AuthRequest,
+  ) {
+    return this.clones.selectRevision(
+      parse(z.uuid(), id),
+      parse(selectCloneRevisionInput, body),
       req.member.id,
     );
   }

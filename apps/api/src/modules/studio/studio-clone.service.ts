@@ -15,6 +15,7 @@ import {
 import { getRemixConfig } from '@guangmo/agent';
 import type {
   StudioCategory,
+  SelectCloneRevisionInput,
   StudioCloneCreateInput,
   StudioCloneGenerateInput,
   StudioCloneRun,
@@ -462,7 +463,7 @@ export class StudioCloneService {
         input,
       ),
     );
-    const updated = await this.applyRemoteDetail(row, remote);
+    const updated = await this.applyRemoteDetail(row, remote, true);
     await this.database.db.insert(growth.auditLog).values({
       actorId,
       objectId: row.id,
@@ -516,6 +517,118 @@ export class StudioCloneService {
       },
     });
     return transportRun(updated);
+  }
+
+  async selectRevision(
+    id: string,
+    input: SelectCloneRevisionInput,
+    actorId: string,
+  ) {
+    const {
+      studioCloneRuns: runs,
+      studioVideos: videos,
+      studioVideoRevisions: versions,
+      socialJobs: jobs,
+    } = studio;
+    return this.database.db.transaction(async (tx) => {
+      const [run] = await tx
+        .select()
+        .from(runs)
+        .where(eq(runs.id, id))
+        .for('update');
+      if (!run) throw new NotFoundException('复刻任务不存在');
+      await this.access.require(run.product, true);
+      if (
+        !run.videoId ||
+        run.generationStatus === 'queued' ||
+        run.runStatus === 'parsing'
+      )
+        throw new ConflictException('请等待复刻任务完成后再选用');
+      const [video] = await tx
+        .select()
+        .from(videos)
+        .where(and(eq(videos.id, run.videoId), eq(videos.product, run.product)))
+        .for('update');
+      if (
+        !video ||
+        video.currentRevisionId !== input.currentRevisionId ||
+        video.revision !== input.revision
+      )
+        throw new ConflictException('视频已更新，请刷新历史成片后重新选择');
+      if (
+        video.factStale ||
+        video.productionState !== 'ready' ||
+        video.editorialStatus === 'rejected'
+      )
+        throw new ConflictException('当前视频不可选用，请检查视频库状态');
+      const [target] = await tx
+        .select()
+        .from(versions)
+        .where(
+          and(
+            eq(versions.videoId, video.id),
+            eq(versions.id, input.revisionId),
+            eq(versions.renderStatus, 'ready'),
+          ),
+        );
+      if (!target?.mediaUrl?.startsWith('https://'))
+        throw new BadRequestException('该版本不属于此视频或未生成有效成片');
+      if (target.id === video.currentRevisionId) return transportRun(run);
+      const [pending] = await tx
+        .select({ id: jobs.id })
+        .from(jobs)
+        .where(
+          and(
+            eq(jobs.videoId, video.id),
+            inArray(jobs.status, ['queued', 'uploading', 'pending', 'unknown']),
+          ),
+        )
+        .limit(1);
+      if (pending)
+        throw new ConflictException('尚有未完成的发布任务，请先到发布中心处理');
+      const qcReport = runCloneQualityChecks({
+        outputVideoUrl: target.mediaUrl,
+        durationSec: target.durationSec,
+        analysisResult: null,
+        archivedSegments: target.segments,
+      });
+      if (!qcReport.passed)
+        throw new ConflictException(
+          '该版本的时长或分镜提示词未通过 QA，暂不能选用',
+        );
+      const updatedAt = new Date();
+      await tx
+        .update(videos)
+        .set({
+          currentRevisionId: target.id,
+          revision: video.revision + 1,
+          qcReport,
+          updatedAt,
+        })
+        .where(eq(videos.id, video.id));
+      const [saved] = await tx
+        .update(runs)
+        .set({
+          outputVideoUrl: target.mediaUrl,
+          generationDurationSec: target.durationSec,
+          qcReport,
+          updatedAt,
+        })
+        .where(eq(runs.id, id))
+        .returning();
+      await tx.insert(growth.auditLog).values({
+        actorId,
+        objectId: id,
+        action: 'studio.clone.revision_selected',
+        details: {
+          product: run.product,
+          videoId: video.id,
+          previousRevisionId: video.currentRevisionId,
+          revisionId: target.id,
+        },
+      });
+      return transportRun(saved!);
+    });
   }
 
   async promoteToTemplate(id: string, actorId: string) {
@@ -599,7 +712,11 @@ export class StudioCloneService {
   private async applyRemoteDetail(
     row: typeof studio.studioCloneRuns.$inferSelect,
     remote: MagicLightRemoteCloneDetail,
+    scriptOnly = false,
   ) {
+    // A script save can echo the provider's latest render, not the chosen version.
+    const keepSelection =
+      scriptOnly && !!row.videoId && row.generationStatus === 'ready';
     const analysisResult = remote.result ?? row.analysisResult;
     const title =
       analysisResult?.overview.title ||
@@ -611,7 +728,7 @@ export class StudioCloneService {
 
     const readyToLand =
       remote.generationStatus === 'ready' && Boolean(remote.outputVideoUrl);
-    if (readyToLand && remote.outputVideoUrl) {
+    if (!keepSelection && readyToLand && remote.outputVideoUrl) {
       qcReport = runCloneQualityChecks({
         outputVideoUrl: remote.outputVideoUrl,
         durationSec:
@@ -646,17 +763,18 @@ export class StudioCloneService {
           ? remote.productImages
           : row.productImages,
         errorMessage: remote.errorMessage,
-        generationStatus: remote.generationStatus,
+        generationStatus: keepSelection ? undefined : remote.generationStatus,
         generationTaskId: remote.generationTaskId,
         generationModel: remote.generationModel || row.generationModel,
         generationRatio: remote.generationRatio || row.generationRatio,
         generationResolution:
           remote.generationDefinition || row.generationResolution,
-        generationDurationSec:
-          remote.generationDurationSec ?? row.generationDurationSec,
-        outputVideoUrl: remote.outputVideoUrl,
+        generationDurationSec: keepSelection
+          ? undefined
+          : (remote.generationDurationSec ?? row.generationDurationSec),
+        outputVideoUrl: keepSelection ? undefined : remote.outputVideoUrl,
         generationErrorMessage: remote.generationErrorMessage,
-        qcReport,
+        qcReport: keepSelection ? undefined : qcReport,
         videoId,
         updatedAt: new Date(),
       })

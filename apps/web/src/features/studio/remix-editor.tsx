@@ -1,8 +1,9 @@
+import { VideoComparison } from './video-comparison';
 import { TikTokImport } from './tiktok-import';
 import { useState } from 'react';
-import { Link } from 'react-router';
+import { CloneLinks } from './clone-links';
 import { useMutation, useQuery } from '@tanstack/react-query';
-import { Copy, Film, Undo2, Wand2 } from 'lucide-react';
+import { Copy, Undo2, Wand2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
   remixDurations,
@@ -465,33 +466,36 @@ export function RemixDetail({
         <h2 className="break-all font-semibold">{run.title}</h2>
         <Badge variant="info">视频改编</Badge>
       </header>
-      <div className="grid grid-cols-2 gap-3">
-        {[
-          ['原片', run.sourceVideoUrl],
-          ['改编成片', run.outputVideoUrl],
-        ].map(([label, url]) => (
-          <div key={label} className="space-y-1 text-xs">
-            {label}
-            {url ? (
-              <video
-                className="max-h-80 w-full rounded-md bg-muted"
-                controls
-                playsInline
-                preload="metadata"
-                src={url}
-              />
-            ) : (
-              <p className="py-3 text-muted-foreground">
-                {run.generationStatus === 'failed'
-                  ? '暂无成片'
-                  : run.stage === 'waiting'
-                    ? '等待后台提交…'
-                    : '处理中，离开页面不影响生成。'}
-              </p>
-            )}
+      {run.outputVideoUrl ? (
+        <VideoComparison
+          key={JSON.stringify([run.id, run.sourceVideoUrl, run.outputVideoUrl])}
+          source={run.sourceVideoUrl}
+          output={run.outputVideoUrl}
+        />
+      ) : (
+        <div className="grid grid-cols-2 gap-3 text-xs">
+          <div>
+            参考视频
+            <video
+              className="max-h-80 w-full rounded-md bg-muted"
+              controls
+              playsInline
+              preload="metadata"
+              src={run.sourceVideoUrl}
+            />
           </div>
-        ))}
-      </div>
+          <div>
+            改编成片
+            <p className="py-3 text-muted-foreground">
+              {run.generationStatus === 'failed'
+                ? '暂无成片'
+                : run.stage === 'waiting'
+                  ? '等待后台提交…'
+                  : '处理中，离开页面不影响生成。'}
+            </p>
+          </div>
+        </div>
+      )}
       {run.generationErrorMessage && (
         <p role="alert" className="text-destructive">
           {run.generationErrorMessage}
@@ -531,15 +535,8 @@ export function RemixDetail({
               复用原片与提示词
             </Button>
           )}
-        {run.videoId && (
-          <Button asChild>
-            <Link
-              to={`/studio/videos?product=${run.product}&video=${run.videoId}`}
-            >
-              <Film />
-              查看视频库成片
-            </Link>
-          </Button>
+        {(run.videoId || run.outputVideoUrl) && (
+          <CloneLinks key={run.id} run={run} writable={writable} />
         )}
       </div>
     </section>

@@ -1,3 +1,5 @@
+import { VideoComparison } from './video-comparison';
+import { CloneLinks } from './clone-links';
 import { TikTokImport } from './tiktok-import';
 import {
   useMemo,
@@ -12,7 +14,6 @@ import {
   CheckCircle2,
   Clock,
   Download,
-  ExternalLink,
   Film,
   ImagePlus,
   Layers,
@@ -21,6 +22,7 @@ import {
   Plus,
   RefreshCw,
   Save,
+  Send,
   Sparkles,
   Trash2,
   Upload,
@@ -239,12 +241,24 @@ export default function StudioClonesPage() {
               <Link
                 to={
                   product
-                    ? `/studio/videos?product=${product}`
+                    ? `/studio/videos?${new URLSearchParams({ product, status: 'all' })}`
                     : '/studio/videos'
                 }
               >
                 <Film className="h-3.5 w-3.5" />
                 视频库
+              </Link>
+            </Button>
+            <Button variant="outline" size="sm" asChild>
+              <Link
+                to={
+                  product
+                    ? `/studio/publishing?${new URLSearchParams({ product })}`
+                    : '/studio/publishing'
+                }
+              >
+                <Send />
+                发布中心
               </Link>
             </Button>
             {writable && (
@@ -1075,15 +1089,13 @@ function CloneDetailWorkspace({
               <RefreshCw className="h-3.5 w-3.5" />
               同步状态
             </Button>
-            {run.videoId && (
-              <Button type="button" size="sm" variant="outline" asChild>
-                <Link
-                  to={`/studio/videos?product=${run.product}&video=${run.videoId}`}
-                >
-                  <ExternalLink className="h-3.5 w-3.5" />
-                  去视频库审核
-                </Link>
-              </Button>
+            {(run.videoId || run.outputVideoUrl) && (
+              <CloneLinks
+                key={run.id}
+                run={run}
+                writable={writable}
+                dirty={dirty}
+              />
             )}
             {run.analysisResult && writable && !run.promotedTemplateId && (
               <Button
@@ -1191,12 +1203,15 @@ function CloneDetailWorkspace({
           )}
 
           {run.outputVideoUrl && (
-            <div className="grid gap-3 md:grid-cols-[minmax(0,1fr)_280px]">
-              <video
-                src={run.outputVideoUrl}
-                controls
-                className="max-h-[420px] w-full rounded-md bg-black object-contain"
-              />
+            <VideoComparison
+              key={JSON.stringify([
+                run.id,
+                run.sourceVideoUrl,
+                run.outputVideoUrl,
+              ])}
+              source={run.sourceVideoUrl}
+              output={run.outputVideoUrl}
+            >
               <div className="space-y-2.5">
                 {run.qcReport && (
                   <div className="space-y-1.5 rounded-md border bg-muted/20 p-2.5 text-xs">
@@ -1231,19 +1246,9 @@ function CloneDetailWorkspace({
                       下载成片 MP4
                     </a>
                   </Button>
-                  {run.videoId && (
-                    <Button size="sm" variant="outline" asChild>
-                      <Link
-                        to={`/studio/videos?product=${run.product}&video=${run.videoId}`}
-                      >
-                        <ExternalLink className="h-3.5 w-3.5" />
-                        去视频库选用 & 回填发布数据
-                      </Link>
-                    </Button>
-                  )}
                 </div>
               </div>
-            </div>
+            </VideoComparison>
           )}
         </section>
       )}

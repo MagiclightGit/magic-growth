@@ -553,6 +553,7 @@ export function runCloneQualityChecks(input: {
   outputVideoUrl: string | null;
   durationSec: number | null;
   analysisResult: StudioCloneResult | null;
+  archivedSegments?: { visualCue: string }[];
 }): StudioQcReport {
   const checks: StudioQcReport['checks'] = [];
   const hasValidVideo = Boolean(
@@ -579,7 +580,10 @@ export function runCloneQualityChecks(input: {
       : `时长 ${duration} 秒超出 4–60 秒预期范围`,
   });
 
-  const shots = input.analysisResult?.shots ?? [];
+  const shots =
+    input.archivedSegments?.map(({ visualCue }) => ({ prompt: visualCue })) ??
+    input.analysisResult?.shots ??
+    [];
   const shotsOk =
     shots.length > 0 && shots.every((s) => Boolean(s.prompt.trim()));
   checks.push({
@@ -598,10 +602,12 @@ export function runCloneQualityChecks(input: {
   checks.push({
     key: 'product_assets',
     label: '核心商品资产已绑定',
-    passed: assetsOk,
-    detail: assetsOk
-      ? '商品资产均已就位'
-      : `仍有 ${missingPlaceholders.length} 个商品资产位为占位图，建议核验画面主体`,
+    passed: !input.archivedSegments && assetsOk,
+    detail: input.archivedSegments
+      ? '历史版本未保存商品资产快照，请人工核对'
+      : assetsOk
+        ? '商品资产均已就位'
+        : `仍有 ${missingPlaceholders.length} 个商品资产位为占位图，建议核验画面主体`,
   });
 
   const passed = checks

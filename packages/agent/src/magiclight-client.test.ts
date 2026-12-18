@@ -14,6 +14,31 @@ afterEach(() => {
 });
 
 describe('MagicLightClient', () => {
+  it('checks the selected revision without claiming its missing asset snapshot was verified', () => {
+    const input = {
+      outputVideoUrl: 'https://example.com/v2.mp4',
+      durationSec: 10,
+      analysisResult: null,
+      archivedSegments: [{ visualCue: 'opening' }],
+    };
+    const report = runCloneQualityChecks(input);
+    expect(report.passed).toBe(true);
+    expect(report.checks.find((c) => c.key === 'product_assets')?.passed).toBe(
+      false,
+    );
+    expect(
+      runCloneQualityChecks({ ...input, archivedSegments: [] }).passed,
+    ).toBe(false);
+    expect(
+      runCloneQualityChecks({
+        ...input,
+        archivedSegments: [{ visualCue: ' ' }],
+      }).passed,
+    ).toBe(false);
+    expect(runCloneQualityChecks({ ...input, durationSec: null }).passed).toBe(
+      false,
+    );
+  });
   it('normalizes base URLs with trailing slash or /api suffix', () => {
     expect(normalizeMagicLightBaseUrl('https://magiclight.ai/')).toBe(
       'https://magiclight.ai',
