@@ -20,6 +20,11 @@ type Target = Pick<
 >;
 type Mailbox = typeof mailboxes.$inferSelect;
 
+export function lookupMessageId(value: string) {
+  const id = normalizeMessageId(value)?.slice(1, -1);
+  return id && /^[-\w.+%=]+@[-\w.]+$/.test(id) ? id : undefined;
+}
+
 export async function readReplyFiles(target: Target, box: Mailbox) {
   if (!box.enabled || box.paused) throw new SyncError('原邮箱已停用或暂停');
   if (box.provider === 'resend') {
@@ -46,11 +51,10 @@ export async function readReplyFiles(target: Target, box: Mailbox) {
   const secret = process.env.BETTER_AUTH_SECRET?.trim();
   if (!secret || !box.credentialsEncrypted)
     throw new SyncError('请重新连接原邮箱');
-  const id = normalizeMessageId(
+  const id = lookupMessageId(
     target.messageId ?? target.externalId.replace(/^imap:/, ''),
-  )?.slice(1, -1);
-  if (!id || !/^[-\w.+%]+@[-\w.]+$/.test(id))
-    throw new SyncError('缺少可用的邮件标识，请查看原邮箱');
+  );
+  if (!id) throw new SyncError('缺少可用的邮件标识，请查看原邮箱');
   const credentials = decryptMailboxCredentials(
     box.credentialsEncrypted,
     secret,
