@@ -34,6 +34,7 @@ import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { api, dateTime, post } from '@/lib/api';
 import { RenderedEmail } from './outreach-mail-preview';
+import { MailFiles } from './mail-files';
 import { ReplyComposer, type ReplyDraft } from './outreach-reply-composer';
 
 type InboxFilter = 'all' | 'unreplied' | 'interested' | 'replied' | 'mine';
@@ -714,6 +715,7 @@ export function OutreachInbox({
                                     '这封邮件没有可显示的正文。'}
                                 </div>
                               )}
+                              <MailFiles base={base} files={item.attachments} />
                             </article>
                           );
                         }
@@ -807,6 +809,7 @@ export function OutreachInbox({
                             <div className="text-[13px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
                               {item.body}
                             </div>
+                            <MailFiles base={base} files={item.attachments} />
                           </article>
                         );
                       })}

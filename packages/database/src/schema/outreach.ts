@@ -251,6 +251,27 @@ export const replies = pgTable(
   (t) => [unique('outreach_reply_unique').on(t.rootId, t.externalId)],
 );
 
+export const mailFiles = pgTable(
+  'outreach_mail_files',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    messageId: uuid('message_id')
+      .notNull()
+      .references(() => messages.id, { onDelete: 'cascade' }),
+    replyId: uuid('reply_id').references(() => replies.id, {
+      onDelete: 'cascade',
+    }),
+    filename: text('filename').notNull(),
+    size: integer('size').notNull(),
+    content: text('content'),
+    imageType: text('image_type'),
+  },
+  (table) => [
+    index('mail_file_message_idx').on(table.messageId),
+    index('mail_file_reply_idx').on(table.replyId),
+  ],
+);
+
 export const unsubscribes = pgTable(
   'outreach_unsubscribes',
   {

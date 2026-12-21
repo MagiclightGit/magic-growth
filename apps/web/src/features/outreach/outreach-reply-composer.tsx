@@ -8,6 +8,7 @@ import {
 } from '@guangmo/contracts';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { addFiles, FilePicker } from './mail-files';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { post } from '@/lib/api';
@@ -40,6 +41,7 @@ const REPLY_SNIPPETS: ReplySnippet[] = [
 ];
 
 export type ReplyDraft = {
+  files?: File[];
   subject: string;
   body: string;
 };
@@ -89,13 +91,26 @@ export function ReplyComposer({
   };
 
   const send = useMutation({
-    mutationFn: () =>
+    mutationFn: async () =>
       post<OutreachReplySendResult>(
         `${base}/inbox/${encodeURIComponent(replyId)}/reply`,
         {
           key: requestKeyRef.current,
           subject: current.subject.trim() || normalizedDefault,
           body: current.body.trim(),
+          attachments: await Promise.all(
+            (current.files ?? []).map(async (file) => ({
+              filename: file.name,
+              content: await new Promise<string>((resolve, reject) => {
+                const reader = new FileReader();
+                reader.onload = () =>
+                  resolve(String(reader.result).split(',')[1]!);
+                reader.onerror = () =>
+                  reject(new Error('读取附件失败，请重新添加'));
+                reader.readAsDataURL(file);
+              }),
+            })),
+          ),
         },
       ),
     onSuccess: (result) => {
@@ -107,6 +122,8 @@ export function ReplyComposer({
   });
 
   const trimmedBody = current.body.trim();
+  const files = current.files ?? [];
+  const changeFiles = (next: File[]) => setCurrent({ ...current, files: next });
   const canSubmit = !blockedReason && trimmedBody.length > 0 && !send.isPending;
 
   function handleSubmit() {
@@ -219,24 +236,49 @@ export function ReplyComposer({
         </div>
       )}
 
-      <Textarea
-        ref={textareaRef}
-        aria-label="回复正文"
-        value={current.body}
-        maxLength={10000}
-        disabled={Boolean(blockedReason) || send.isPending}
-        onChange={(event) =>
-          setCurrent({ ...current, body: event.target.value })
-        }
-        onKeyDown={handleKeyDown}
-        placeholder="输入回复内容…（支持 ⌘/Ctrl + Enter 发送，自动携带原线程 In-Reply-To / References）"
-        className={
-          compact
-            ? 'min-h-[96px] bg-card text-[13px] leading-relaxed'
-            : 'min-h-[120px] resize-y bg-card text-[13px] leading-relaxed'
-        }
-      />
+      <div
+        className="space-y-2"
+        onDragOver={(event) => event.preventDefault()}
+        onDrop={(event) => {
+          event.preventDefault();
+          if (!blockedReason && !send.isPending)
+            addFiles(files, Array.from(event.dataTransfer.files), changeFiles);
+        }}
+      >
+        <Textarea
+          onPaste={(event) => {
+            if (event.clipboardData.files.length) {
+              event.preventDefault();
+              addFiles(
+                files,
+                Array.from(event.clipboardData.files),
+                changeFiles,
+              );
+            }
+          }}
+          ref={textareaRef}
+          aria-label="回复正文"
+          value={current.body}
+          maxLength={10000}
+          disabled={Boolean(blockedReason) || send.isPending}
+          onChange={(event) =>
+            setCurrent({ ...current, body: event.target.value })
+          }
+          onKeyDown={handleKeyDown}
+          placeholder="输入回复内容…（支持 ⌘/Ctrl + Enter 发送，自动携带原线程 In-Reply-To / References）"
+          className={
+            compact
+              ? 'min-h-[96px] bg-card text-[13px] leading-relaxed'
+              : 'min-h-[120px] resize-y bg-card text-[13px] leading-relaxed'
+          }
+        />
 
+        <FilePicker
+          files={files}
+          change={changeFiles}
+          disabled={Boolean(blockedReason) || send.isPending}
+        />
+      </div>
       {send.error && (
         <p role="alert" className="text-xs text-status-danger-fg">
           {send.error.message}

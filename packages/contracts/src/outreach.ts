@@ -502,7 +502,60 @@ export function formatReplySubject(raw: string): string {
   return prefixed.slice(0, 120);
 }
 
+export type MailFile = {
+  id: string;
+  filename: string;
+  size: number;
+  imageType: string | null;
+  available: boolean;
+};
+export const mailFileLimit = 10 * 1024 * 1024;
+export const mailFileName = z
+  .string()
+  .trim()
+  .min(1)
+  .max(160)
+  .regex(
+    /^[^/\\\p{Cc}\p{Cf}]+\.(?:png|jpe?g|gif|webp|pdf|docx?|xlsx?|pptx?|csv|txt|zip|mp4|mov|mp3)$/iu,
+    '请使用图片、PDF、Office、CSV、TXT、ZIP 或音视频文件',
+  );
+export const replyFiles = z
+  .array(
+    z.object({
+      filename: mailFileName,
+      content: z
+        .base64()
+        .min(4)
+        .max(Math.ceil(mailFileLimit / 3) * 4),
+    }),
+  )
+  .max(8)
+  .refine(
+    (files) =>
+      files.reduce(
+        (sum, file) =>
+          sum +
+          (file.content.length * 3) / 4 -
+          (file.content.endsWith('==')
+            ? 2
+            : file.content.endsWith('=')
+              ? 1
+              : 0),
+        0,
+      ) <= mailFileLimit,
+    '附件总计不能超过 10 MB',
+  );
+export function mailImageType(content: string) {
+  const signature = atob(content.slice(0, 16));
+  if (signature.startsWith('\x89PNG\r\n\x1a\n')) return 'image/png';
+  if (signature.startsWith('\xff\xd8\xff')) return 'image/jpeg';
+  if (/^GIF8[79]a/.test(signature)) return 'image/gif';
+  if (signature.startsWith('RIFF') && signature.slice(8) === 'WEBP')
+    return 'image/webp';
+  return null;
+}
 export const outreachReplySendInput = z.object({
+  attachments: replyFiles.optional(),
   key: z.uuid(),
   subject: outreachSendInput.shape.subject.optional(),
   body: mailBody,
@@ -627,6 +680,7 @@ export type OutreachReplyOriginal = {
 };
 
 export type OutreachMailPreview = {
+  attachments?: MailFile[];
   sender: string;
   recipient: string;
   occurredAt: string | null;
@@ -635,6 +689,7 @@ export type OutreachMailPreview = {
 };
 
 export type OutreachThreadInboundItem = {
+  attachments?: MailFile[];
   resolution?: RiskResolution | null;
   unsubscribed?: boolean;
   intent?: ReturnType<typeof import('./outreach-intent.js').replyIntent>;
@@ -652,6 +707,7 @@ export type OutreachThreadInboundItem = {
 };
 
 export type OutreachThreadOutboundItem = {
+  attachments?: MailFile[];
   kind: 'outbound_followup' | 'outbound_reply';
   id: string;
   replyToReplyId: string | null;
@@ -777,6 +833,7 @@ export type OutreachStatus =
   'queued' | 'sending' | 'sent' | 'stopped' | 'failed' | 'uncertain';
 export type OutreachProvider = 'gmail' | 'resend';
 export type OutreachMessage = {
+  attachments?: MailFile[];
   id: string;
   creatorId: string;
   parentId: string | null;
@@ -801,6 +858,7 @@ export type OutreachMessage = {
   checkedAt: string | null;
 };
 export type OutreachReply = {
+  attachments?: MailFile[];
   resolution?: RiskResolution | null;
   unsubscribed?: boolean;
   intent?: ReturnType<typeof import('./outreach-intent.js').replyIntent>;

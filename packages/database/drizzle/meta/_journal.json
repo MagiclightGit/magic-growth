@@ -330,6 +330,13 @@
       "when": 1797595673765,
       "tag": "0046_thick_korath",
       "breakpoints": true
+    },
+    {
+      "idx": 47,
+      "version": "7",
+      "when": 1797847043180,
+      "tag": "0047_groovy_norrin_radd",
+      "breakpoints": true
     }
   ]
 }

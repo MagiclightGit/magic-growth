@@ -1,6 +1,7 @@
 import nodemailer from 'nodemailer';
 import { ImapFlow } from 'imapflow';
 import { simpleParser } from 'mailparser';
+import { incomingFiles, mimeFiles, type OutgoingFiles } from './mail-files.js';
 import type { GmailMailboxCredentials } from '@guangmo/database';
 import {
   replyAddress,
@@ -78,6 +79,7 @@ export function normalizeMessageId(
 }
 
 export type GmailReceivedReply = {
+  attachments?: ReturnType<typeof incomingFiles>;
   externalId: string;
   messageId?: string | null;
   sender: string;
@@ -183,6 +185,7 @@ export class GmailSmtpImapClient {
       subject: string;
       body: string;
       htmlBody?: string | null;
+      attachments?: OutgoingFiles;
     },
     threading?: MailThreading,
   ): Promise<{ messageId: string }> {
@@ -199,6 +202,7 @@ export class GmailSmtpImapClient {
         to: mail.recipient,
         subject: mail.subject,
         text: mail.body,
+        attachments: mimeFiles(mail.attachments),
         ...(mail.htmlBody ? { html: mail.htmlBody } : {}),
         ...(resolved
           ? {
@@ -234,7 +238,9 @@ export class GmailSmtpImapClient {
             { uid: true },
           )) {
             if (!msg.source) continue;
-            const parsed = await simpleParser(msg.source);
+            const parsed = await simpleParser(msg.source, {
+              skipImageLinks: true,
+            });
             const receivedAt =
               parsed.date ??
               (msg.internalDate instanceof Date
@@ -268,6 +274,7 @@ export class GmailSmtpImapClient {
               .replaceAll('\0', '')
               .slice(0, 4000);
             results.push({
+              attachments: incomingFiles(parsed.attachments),
               externalId,
               messageId: parsedMsgId,
               sender,

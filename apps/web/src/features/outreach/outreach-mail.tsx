@@ -24,6 +24,7 @@ import {
 } from '@guangmo/contracts';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
+import { MailFiles } from './mail-files';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { ErrorState, Loading } from '@/components/page-state';
@@ -1397,6 +1398,7 @@ function MailRecord({
           查看邮件正文
         </summary>
         <p className="mt-1 whitespace-pre-wrap break-words">{mail.body}</p>
+        <MailFiles base={base} files={mail.attachments} />
       </details>
       {replies.map((reply) => {
         const isReplying = replyingToId === reply.id;
@@ -1444,6 +1446,7 @@ function MailRecord({
             <p className="mt-1 whitespace-pre-wrap break-words">
               {reply.body || '无可显示的文本'}
             </p>
+            <MailFiles base={base} files={reply.attachments} />
             {isReplying && writable && (
               <ReplyComposer
                 base={base}

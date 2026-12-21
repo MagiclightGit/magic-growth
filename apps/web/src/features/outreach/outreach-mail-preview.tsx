@@ -50,6 +50,7 @@ const mailTags = [
   'u',
   'ul',
 ];
+import { MailFiles } from './mail-files';
 const mailAttributes = ['href', 'colspan', 'rowspan'];
 
 export function RenderedEmail({ html, text }: { html: string; text: string }) {
@@ -175,6 +176,10 @@ export function MailPreview({
                 '这封邮件没有可显示的正文。'}
             </div>
           )}
+          <MailFiles
+            base={endpoint.split('/inbox/')[0]!}
+            files={reply.attachments}
+          />
         </>
       )}
     </>

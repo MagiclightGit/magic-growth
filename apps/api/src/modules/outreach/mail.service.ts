@@ -60,7 +60,17 @@ import {
   renderMagicTattooTemplate,
 } from './magictattoo-templates.js';
 
-const { creators, mailboxes, messages, replies, unsubscribes } = outreach;
+import { mailImageType, type MailFile } from '@guangmo/contracts';
+const { creators, mailboxes, messages, replies, unsubscribes, mailFiles } =
+  outreach;
+function fileList(incoming: boolean) {
+  const condition = incoming
+    ? sql`f.reply_id = outreach_replies.id`
+    : sql`f.message_id = outreach_messages.id and f.reply_id is null`;
+  return sql<
+    MailFile[]
+  >`(select coalesce(json_agg(json_build_object('id',f.id,'filename',f.filename,'size',f.size,'imageType',f.image_type,'available',f.content is not null) order by f.filename),'[]'::json) from ${mailFiles} f where ${condition})`;
+}
 const config = outreachMailConfig(process.env);
 
 @Injectable()
@@ -596,6 +606,7 @@ export class MailService {
     const rows = await db
       .select({
         ...getTableColumns(messages),
+        attachments: fileList(false),
         unsubscribed: sql<boolean>`exists (select 1 from outreach_unsubscribes u where u.recipient = outreach_messages.recipient)`,
       })
       .from(messages)
@@ -605,6 +616,7 @@ export class MailService {
       .orderBy(asc(messages.createdAt));
     const messageReplies = await db
       .select({
+        attachments: fileList(true),
         id: replies.id,
         rootId: replies.rootId,
         sender: replies.sender,
@@ -638,6 +650,7 @@ export class MailService {
       creator: { ...creator, unsubscribed: Boolean(suppression) },
       messages: rows.map(
         ({
+          attachments,
           id,
           creatorId,
           parentId,
@@ -661,6 +674,7 @@ export class MailService {
           sentAt,
           checkedAt,
         }) => ({
+          attachments,
           id,
           creatorId,
           parentId,
@@ -924,6 +938,7 @@ export class MailService {
     const [threadReplies, threadMessages] = await Promise.all([
       db
         .select({
+          attachments: fileList(true),
           id: replies.id,
           sender: replies.sender,
           body: replies.body,
@@ -942,6 +957,7 @@ export class MailService {
       db
         .select({
           id: messages.id,
+          attachments: fileList(false),
           replyToReplyId: messages.replyToReplyId,
           mailbox: messages.mailbox,
           recipient: messages.recipient,
@@ -967,6 +983,7 @@ export class MailService {
 
     const items: OutreachThreadItem[] = [
       ...threadReplies.map((item) => ({
+        attachments: item.attachments,
         kind: 'inbound' as const,
         intent: replyIntent(item.original?.text || item.body),
         resolution: item.resolution,
@@ -983,6 +1000,7 @@ export class MailService {
         ownerName: item.ownerName,
       })),
       ...threadMessages.map((item) => ({
+        attachments: item.attachments,
         kind: item.replyToReplyId
           ? ('outbound_reply' as const)
           : ('outbound_followup' as const),
@@ -1014,6 +1032,9 @@ export class MailService {
       recipient: reply.recipient,
       occurredAt: reply.occurredAt.toISOString(),
       original: reply.original,
+      attachments: items.find(
+        (item) => item.kind === 'inbound' && item.id === reply.id,
+      )?.attachments,
       savedExcerpt: reply.savedExcerpt,
       category: reply.category,
       ownerId: reply.ownerId,
@@ -1040,6 +1061,19 @@ export class MailService {
     };
   }
 
+  async attachment(product: string, id: string) {
+    const [file] = await this.database.db
+      .select({
+        content: mailFiles.content,
+        filename: mailFiles.filename,
+        imageType: mailFiles.imageType,
+      })
+      .from(mailFiles)
+      .innerJoin(messages, eq(messages.id, mailFiles.messageId))
+      .where(and(eq(messages.product, product), eq(mailFiles.id, id)));
+    if (!file?.content) throw new NotFoundException('附件不可用');
+    return { ...file, content: Buffer.from(file.content, 'base64') };
+  }
   async replyToInbox(
     product: string,
     id: string,
@@ -1174,6 +1208,15 @@ export class MailService {
           recipient: messages.recipient,
         });
 
+      if (created && input.attachments?.length)
+        await tx.insert(mailFiles).values(
+          input.attachments.map((file) => ({
+            ...file,
+            messageId: created.id,
+            size: Buffer.byteLength(file.content, 'base64'),
+            imageType: mailImageType(file.content),
+          })),
+        );
       const saved =
         created ??
         (

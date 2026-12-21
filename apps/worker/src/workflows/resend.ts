@@ -1,4 +1,6 @@
 import { z } from 'zod';
+import { mailFileLimit } from '@guangmo/contracts';
+import { incomingFiles, type OutgoingFiles } from './mail-files.js';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const receivedMail = z.object({
@@ -93,6 +95,7 @@ export class ResendOutreach {
     return this.request(
       `/emails/receiving/${encodeURIComponent(id)}?html_format=cid`,
       receivedMail.extend({
+        attachments: z.array(z.unknown()).nullish(),
         subject: z.string().nullish(),
         message_id: z.string().nullish(),
         text: z.string().nullable(),
@@ -102,6 +105,62 @@ export class ResendOutreach {
     );
   }
 
+  async files(id: string) {
+    const page = await this.request(
+      `/emails/receiving/${encodeURIComponent(id)}/attachments`,
+      z.object({
+        data: z.array(
+          z.object({
+            filename: z.string().nullish(),
+            size: z.number().int().nonnegative(),
+            download_url: z.string(),
+          }),
+        ),
+      }),
+    );
+    let left = mailFileLimit;
+    const files = [];
+    const deadline = Date.now() + 15000;
+    for (const file of page.data.slice(0, 20)) {
+      let content: Buffer | null = null;
+      if (
+        file.size > 0 &&
+        file.size <= left &&
+        Date.now() < deadline &&
+        file.download_url.startsWith('https://')
+      ) {
+        try {
+          const response = await fetch(file.download_url, {
+            redirect: 'error',
+            signal: AbortSignal.timeout(Math.max(1, deadline - Date.now())),
+          });
+          if (response.ok && response.body) {
+            const reader = response.body.getReader();
+            const chunks: Uint8Array[] = [];
+            let size = 0;
+            while (true) {
+              const chunk = await reader.read();
+              if (chunk.done) break;
+              size += chunk.value.length;
+              if (size > file.size) {
+                await reader.cancel();
+                break;
+              }
+              chunks.push(chunk.value);
+            }
+            if (size === file.size) {
+              content = Buffer.concat(chunks);
+              left -= size;
+            }
+          }
+        } catch {
+          content = null;
+        }
+      }
+      files.push({ filename: file.filename, size: file.size, content });
+    }
+    return incomingFiles(files);
+  }
   async messageId(id: string) {
     const mail = await this.request(
       `/emails/${encodeURIComponent(id)}`,
@@ -120,6 +179,7 @@ export class ResendOutreach {
       subject: string;
       body: string;
       htmlBody?: string | null;
+      attachments?: OutgoingFiles;
     },
     threading?: MailThreading,
   ) {
@@ -132,6 +192,7 @@ export class ResendOutreach {
         reply_to: mail.mailbox,
         subject: mail.subject,
         text: mail.body,
+        ...(mail.attachments?.length ? { attachments: mail.attachments } : {}),
         ...(mail.htmlBody && { html: mail.htmlBody }),
         ...(resolved && {
           headers: {

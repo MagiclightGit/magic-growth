@@ -412,6 +412,27 @@ class OutreachController {
     );
   }
 
+  @Get(':product/attachments/:id')
+  async attachment(
+    @Param('product') raw: string,
+    @Param('id') id: string,
+    @Query('preview') preview: string | undefined,
+    @Res() res: Response,
+  ) {
+    const file = await this.mail.attachment(
+      await this.require(raw),
+      parse(z.uuid(), id),
+    );
+    const image = preview === '1' && file.imageType;
+    res
+      .set({
+        'Cache-Control': 'private, no-store',
+        'Content-Security-Policy': "default-src 'none'; sandbox",
+        'Content-Type': image || 'application/octet-stream',
+        'Content-Disposition': `${image ? 'inline' : 'attachment'}; filename*=UTF-8''${encodeURIComponent(file.filename).replaceAll("'", '%27')}`,
+      })
+      .send(file.content);
+  }
   @Get(':product/inbox/:id')
   async replyPreview(@Param('product') raw: string, @Param('id') id: string) {
     return this.mail.replyPreview(await this.require(raw), parse(z.uuid(), id));

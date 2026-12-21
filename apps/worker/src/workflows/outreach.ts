@@ -40,6 +40,7 @@ import {
 } from './gmail.js';
 import { GmailApiClient } from './gmail-api.js';
 import { replyOriginal } from './reply-original.js';
+import { outgoingFiles } from './mail-files.js';
 
 const { creators, mailboxes, messages, replies, unsubscribes } = outreach;
 const config = outreachMailConfig(process.env);
@@ -409,9 +410,19 @@ async function pollReplies(
           body,
       );
       const inboundMessageId = replyMessageId(full.headers, full.message_id);
+      const files = full.attachments?.length
+        ? await resend.files(received.id).catch(() => [
+            {
+              filename: '附件获取失败，请查看原邮箱',
+              size: 0,
+              content: null,
+              imageType: null,
+            },
+          ])
+        : [];
       await db.transaction(async (tx) => {
         for (const [rootId, mailbox] of roots) {
-          await tx
+          const [inserted] = await tx
             .insert(replies)
             .values({
               rootId,
@@ -427,7 +438,16 @@ async function pollReplies(
               ),
               receivedAt: received.created_at,
             })
-            .onConflictDoNothing();
+            .onConflictDoNothing()
+            .returning({ id: replies.id });
+          if (inserted && files.length)
+            await tx.insert(outreach.mailFiles).values(
+              files.map((file) => ({
+                ...file,
+                messageId: rootId,
+                replyId: inserted.id,
+              })),
+            );
           await tx
             .update(messages)
             .set({
@@ -800,7 +820,12 @@ async function dispatch(db: Database, resend: ResendOutreach, job: Mail) {
     }
     let result: { id: string };
     try {
-      result = await resend.send(job, threading);
+      result = await resend.send(
+        job.replyToReplyId
+          ? { ...job, attachments: await outgoingFiles(db, job.id) }
+          : job,
+        threading,
+      );
     } catch (error) {
       if (
         error instanceof ResendError &&
@@ -1079,7 +1104,7 @@ async function pollGmailReplies(
           .where(eq(messages.id, mailId));
       }
       for (const rootId of roots) {
-        await tx
+        const [inserted] = await tx
           .insert(replies)
           .values({
             rootId,
@@ -1091,7 +1116,16 @@ async function pollGmailReplies(
             original: received.original,
             receivedAt: received.receivedAt,
           })
-          .onConflictDoNothing();
+          .onConflictDoNothing()
+          .returning({ id: replies.id });
+        if (inserted && received.attachments?.length)
+          await tx.insert(outreach.mailFiles).values(
+            received.attachments.map((file) => ({
+              ...file,
+              messageId: rootId,
+              replyId: inserted.id,
+            })),
+          );
         await tx
           .update(messages)
           .set({
@@ -1422,7 +1456,12 @@ async function dispatchGmail(
 
     let result: Awaited<ReturnType<GmailClient['send']>>;
     try {
-      result = await client.send(job, threading);
+      result = await client.send(
+        job.replyToReplyId
+          ? { ...job, attachments: await outgoingFiles(db, job.id) }
+          : job,
+        threading,
+      );
     } catch (error) {
       if (error instanceof GmailTransportError) {
         await update(error.retryable ? 'queued' : 'failed', error.message);

@@ -1,5 +1,6 @@
 import nodemailer from 'nodemailer';
 import { simpleParser } from 'mailparser';
+import { incomingFiles, mimeFiles } from './mail-files.js';
 import { z } from 'zod';
 import {
   GmailTransportError,
@@ -134,6 +135,7 @@ export class GmailApiClient implements GmailClient {
       to: mail.recipient,
       subject: mail.subject,
       text: mail.body,
+      attachments: mimeFiles(mail.attachments),
       html: mail.htmlBody ?? undefined,
       messageId,
       inReplyTo: resolved?.inReplyTo,
@@ -232,7 +234,7 @@ export class GmailApiClient implements GmailClient {
         if (receivedAt < since) continue;
         const parsed = await simpleParser(
           Buffer.from(message.raw, 'base64url'),
-          { skipHtmlToText: false },
+          { skipHtmlToText: false, skipImageLinks: true },
         );
         const sender = replyAddress(parsed.from?.value[0]?.address ?? '');
         if (!sender || sender === this.address) continue;
@@ -262,6 +264,7 @@ export class GmailApiClient implements GmailClient {
           receivedAt,
           body: (parsed.text ?? '').replaceAll('\0', '').slice(0, 4000),
           original: replyOriginal(parsed.subject, parsed.text, parsed.html),
+          attachments: incomingFiles(parsed.attachments),
         });
       }
       nextPage = list.nextPageToken;
