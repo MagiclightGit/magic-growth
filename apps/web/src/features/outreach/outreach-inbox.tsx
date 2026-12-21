@@ -34,7 +34,7 @@ import { Badge } from '@/components/ui/badge';
 import { Input } from '@/components/ui/input';
 import { api, dateTime, post } from '@/lib/api';
 import { RenderedEmail } from './outreach-mail-preview';
-import { MailFiles } from './mail-files';
+import { MailFiles, SyncAttachments } from './mail-files';
 import { ReplyComposer, type ReplyDraft } from './outreach-reply-composer';
 
 type InboxFilter = 'all' | 'unreplied' | 'interested' | 'replied' | 'mine';
@@ -209,10 +209,10 @@ export function OutreachInbox({
       ),
     enabled: Boolean(activeId),
     refetchInterval: (query) => {
-      const hasInFlight = query.state.data?.thread.items.some(
-        (item) =>
-          item.kind !== 'inbound' &&
-          (item.status === 'queued' || item.status === 'sending'),
+      const hasInFlight = query.state.data?.thread.items.some((item) =>
+        item.kind === 'inbound'
+          ? ['running', 'queued'].includes(item.attachmentSync?.status ?? '')
+          : item.status === 'queued' || item.status === 'sending',
       );
       return hasInFlight ? 3000 : 10000;
     },
@@ -722,6 +722,13 @@ export function OutreachInbox({
                                 text={item.original?.text || item.body}
                               />
                               <MailFiles base={base} files={item.attachments} />
+                              {actorId && (
+                                <SyncAttachments
+                                  base={base}
+                                  id={item.id}
+                                  state={item.attachmentSync}
+                                />
+                              )}
                             </article>
                           );
                         }

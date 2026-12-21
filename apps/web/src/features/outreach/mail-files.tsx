@@ -1,5 +1,8 @@
 import { useEffect, useRef, useState } from 'react';
-import { Download, FileText, Paperclip, X } from 'lucide-react';
+import { Download, FileText, Paperclip, X, RefreshCw } from 'lucide-react';
+import { useMutation, useQueryClient } from '@tanstack/react-query';
+import { post } from '@/lib/api';
+import type { AttachmentSync } from '@guangmo/contracts';
 import { mailFileLimit, mailFileName, type MailFile } from '@guangmo/contracts';
 import { Button } from '@/components/ui/button';
 import {
@@ -9,6 +12,60 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { toast } from 'sonner';
+
+export function SyncAttachments({
+  base,
+  id,
+  state,
+}: {
+  base: string;
+  id: string;
+  state?: AttachmentSync | null;
+}) {
+  const client = useQueryClient();
+  const sync = useMutation({
+    mutationFn: () =>
+      post<{ message: string }>(
+        `${base}/inbox/${encodeURIComponent(id)}/sync-attachments`,
+        {},
+      ),
+    onSuccess: async () => {
+      await Promise.all(
+        ['outreach-detail', 'outreach-inbox-detail'].map((key) =>
+          client.invalidateQueries({ queryKey: [key, base] }),
+        ),
+      );
+    },
+    onError: (error) => toast.error(error.message),
+  });
+  const busy =
+    sync.isPending || state?.status === 'queued' || state?.status === 'running';
+  return (
+    <div className="mt-2 flex flex-wrap items-center gap-2 text-xs">
+      <Button
+        type="button"
+        variant="outline"
+        size="sm"
+        disabled={busy}
+        onClick={() => sync.mutate()}
+        title="仅检查这封来信，不发送邮件"
+      >
+        <RefreshCw className={busy ? 'size-3.5 animate-spin' : 'size-3.5'} />
+        {busy ? '同步中…' : '重新同步附件'}
+      </Button>
+      <span
+        role="status"
+        className={
+          state?.status === 'failed'
+            ? 'text-destructive'
+            : 'text-muted-foreground'
+        }
+      >
+        {sync.isPending ? '正在提交' : state?.message}
+      </span>
+    </div>
+  );
+}
 
 function size(bytes: number) {
   return bytes >= 1048576

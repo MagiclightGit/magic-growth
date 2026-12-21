@@ -485,6 +485,20 @@ class OutreachController {
     );
   }
 
+  @Post(':product/inbox/:id/sync-attachments')
+  @Roles('admin', 'operator')
+  async syncAttachments(
+    @Param('product') raw: string,
+    @Param('id') id: string,
+    @Req() req: AuthRequest,
+  ) {
+    return this.mail.syncAttachments(
+      await this.require(raw, true),
+      parse(z.uuid(), id),
+      req.member.id,
+    );
+  }
+
   @Post(':product/inbox/:id/reply')
   @Roles('admin', 'operator')
   async sendReply(

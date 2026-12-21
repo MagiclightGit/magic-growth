@@ -205,6 +205,26 @@ export class GmailApiClient implements GmailClient {
     });
   }
 
+  async readOriginal(messageId: string) {
+    const query = new URLSearchParams({
+      q: `rfc822msgid:${messageId}`,
+      maxResults: '2',
+    });
+    const list = await this.request(
+      '/messages?' + query,
+      z.object({ messages: z.array(z.object({ id: z.string() })).default([]) }),
+    );
+    if (list.messages.length !== 1) return;
+    const mail = await this.request(
+      '/messages/' + encodeURIComponent(list.messages[0]!.id) + '?format=raw',
+      z.object({ raw: z.string(), internalDate: z.coerce.number() }),
+    );
+    return {
+      source: Buffer.from(mail.raw, 'base64url'),
+      date: new Date(mail.internalDate),
+    };
+  }
+
   async pollReplies(since: Date): Promise<GmailReceivedReply[]> {
     const results: GmailReceivedReply[] = [];
     const query = new URLSearchParams({

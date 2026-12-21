@@ -688,7 +688,12 @@ export type OutreachMailPreview = {
   savedExcerpt: string;
 };
 
+export type AttachmentSync = {
+  status: 'queued' | 'running' | 'done' | 'failed';
+  message: string;
+};
 export type OutreachThreadInboundItem = {
+  attachmentSync?: AttachmentSync | null;
   attachments?: MailFile[];
   resolution?: RiskResolution | null;
   unsubscribed?: boolean;
@@ -858,6 +863,7 @@ export type OutreachMessage = {
   checkedAt: string | null;
 };
 export type OutreachReply = {
+  attachmentSync?: AttachmentSync | null;
   original?: OutreachReplyOriginal | null;
   attachments?: MailFile[];
   resolution?: RiskResolution | null;

@@ -1,6 +1,7 @@
 import { pollTikTok } from './workflows/tiktok-import.js';
 import { reconcileSocial } from './workflows/social.js';
 import { reconcileOutreach } from './workflows/outreach.js';
+import { pollAttachmentSync } from './workflows/attachment-sync.js';
 import { reconcileCreatorDiscovery } from './workflows/creator-discovery.js';
 import { reconcileContactVerification } from './workflows/contact-verification.js';
 import { reconcileStudioJobs } from './workflows/studio.js';
@@ -438,6 +439,15 @@ function pollOutreach() {
     });
 }
 const outreachTimer = setInterval(pollOutreach, 15000);
+let attachmentTick: Promise<void> | undefined;
+const attachmentTimer = setInterval(() => {
+  if (attachmentTick) return;
+  attachmentTick = pollAttachmentSync(db)
+    .catch(() => console.error('Attachment sync failed'))
+    .finally(() => {
+      attachmentTick = undefined;
+    });
+}, 5000);
 pollOutreach();
 let discoveryTick: Promise<void> | undefined;
 function pollCreatorDiscovery() {
@@ -522,12 +532,14 @@ console.log('Guangmo research worker started.');
 async function shutdown() {
   clearInterval(timer);
   clearInterval(outreachTimer);
+  clearInterval(attachmentTimer);
   clearInterval(discoveryTimer);
   clearInterval(verificationTimer);
   clearInterval(studioTimer);
   clearInterval(importTimer);
   clearInterval(socialTimer);
   await outreachTick;
+  await attachmentTick;
   await discoveryTick;
   await verificationTick;
   await importTick;

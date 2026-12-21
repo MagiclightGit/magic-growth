@@ -222,6 +222,31 @@ export class GmailSmtpImapClient {
     }
   }
 
+  async readOriginal(messageId: string) {
+    const imap = this.createImapClient();
+    try {
+      await imap.connect();
+      await imap.mailboxOpen('INBOX', { readOnly: true });
+      const ids = await imap.search(
+        { header: { 'message-id': messageId } },
+        { uid: true },
+      );
+      if (!ids || ids.length !== 1) return;
+      const mail = await imap.fetchOne(
+        ids[0]!,
+        { source: true, internalDate: true },
+        { uid: true },
+      );
+      if (!mail || !mail.source) return;
+      return {
+        source: mail.source,
+        date: mail.internalDate instanceof Date ? mail.internalDate : undefined,
+      };
+    } finally {
+      await imap.logout().catch(() => undefined);
+    }
+  }
+
   async pollReplies(since: Date): Promise<GmailReceivedReply[]> {
     const imap = this.createImapClient();
     const results: GmailReceivedReply[] = [];

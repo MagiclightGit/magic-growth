@@ -22,6 +22,7 @@ import type {
   OutreachMailbox,
   OutreachProvider,
   OutreachReplyOriginal,
+  AttachmentSync,
   OutreachFollowupPlan,
   OutreachStatus,
   ReplyCategory,
@@ -243,6 +244,9 @@ export const replies = pgTable(
     sender: text('sender').notNull(),
     body: text('body').notNull(),
     original: jsonb('original').$type<OutreachReplyOriginal>(),
+    attachmentSync: jsonb('attachment_sync').$type<
+      AttachmentSync & { actorId: string; at: number; key: string }
+    >(),
     resolution: jsonb('resolution').$type<RiskResolution>(),
     receivedAt: time('received_at').notNull(),
     category: text('category').$type<ReplyCategory>(),

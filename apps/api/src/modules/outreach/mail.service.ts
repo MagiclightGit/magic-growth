@@ -60,7 +60,11 @@ import {
   renderMagicTattooTemplate,
 } from './magictattoo-templates.js';
 
-import { mailImageType, type MailFile } from '@guangmo/contracts';
+import {
+  mailImageType,
+  type MailFile,
+  type AttachmentSync,
+} from '@guangmo/contracts';
 const { creators, mailboxes, messages, replies, unsubscribes, mailFiles } =
   outreach;
 function fileList(incoming: boolean) {
@@ -72,6 +76,7 @@ function fileList(incoming: boolean) {
   >`(select coalesce(json_agg(json_build_object('id',f.id,'filename',f.filename,'size',f.size,'imageType',f.image_type,'available',f.content is not null) order by f.filename),'[]'::json) from ${mailFiles} f where ${condition})`;
 }
 const config = outreachMailConfig(process.env);
+const syncState = sql<AttachmentSync | null>`${replies.attachmentSync} - 'actorId' - 'key' - 'at'`;
 
 @Injectable()
 export class MailService {
@@ -618,6 +623,7 @@ export class MailService {
       .select({
         original: replies.original,
         attachments: fileList(true),
+        attachmentSync: syncState,
         id: replies.id,
         rootId: replies.rootId,
         sender: replies.sender,
@@ -940,6 +946,7 @@ export class MailService {
       db
         .select({
           attachments: fileList(true),
+          attachmentSync: syncState,
           id: replies.id,
           sender: replies.sender,
           body: replies.body,
@@ -984,6 +991,7 @@ export class MailService {
 
     const items: OutreachThreadItem[] = [
       ...threadReplies.map((item) => ({
+        attachmentSync: item.attachmentSync,
         attachments: item.attachments,
         kind: 'inbound' as const,
         intent: replyIntent(item.original?.text || item.body),
@@ -1060,6 +1068,37 @@ export class MailService {
         items,
       },
     };
+  }
+
+  async syncAttachments(product: string, id: string, actorId: string) {
+    return this.database.db.transaction(async (tx) => {
+      const [reply] = await tx
+        .select({ sync: replies.attachmentSync })
+        .from(replies)
+        .innerJoin(messages, eq(messages.id, replies.rootId))
+        .where(and(eq(messages.product, product), eq(replies.id, id)))
+        .for('update', { of: replies });
+      if (!reply) throw new NotFoundException('来信不存在');
+      const state = reply.sync;
+      if (state && (state.status === 'queued' || state.status === 'running'))
+        return { message: state.message };
+      if (state && Date.now() - state.at < 10000)
+        throw new ConflictException('请稍后再同步');
+      const message = '已加入附件同步队列';
+      await tx
+        .update(replies)
+        .set({
+          attachmentSync: {
+            status: 'queued',
+            message,
+            actorId,
+            at: Date.now(),
+            key: randomUUID(),
+          },
+        })
+        .where(eq(replies.id, id));
+      return { message };
+    });
   }
 
   async attachment(product: string, id: string) {

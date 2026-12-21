@@ -24,7 +24,7 @@ import {
 } from '@guangmo/contracts';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
-import { MailFiles } from './mail-files';
+import { MailFiles, SyncAttachments } from './mail-files';
 import { RenderedEmail } from './outreach-mail-preview';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
@@ -1454,6 +1454,13 @@ function MailRecord({
               text={reply.original?.text || reply.body}
             />
             <MailFiles base={base} files={reply.attachments} />
+            {writable && (
+              <SyncAttachments
+                base={base}
+                id={reply.id}
+                state={reply.attachmentSync}
+              />
+            )}
             {isReplying && writable && (
               <ReplyComposer
                 base={base}
