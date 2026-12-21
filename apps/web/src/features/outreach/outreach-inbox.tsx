@@ -704,17 +704,10 @@ export function OutreachInbox({
                                   邮件原文较长，以下显示已保存的正文内容。
                                 </p>
                               )}
-                              {item.original?.html ? (
-                                <RenderedEmail
-                                  html={item.original.html}
-                                  text={item.original.text}
-                                />
-                              ) : (
-                                <div className="text-[13px] leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
-                                  {(item.original?.text ?? item.body).trim() ||
-                                    '这封邮件没有可显示的正文。'}
-                                </div>
-                              )}
+                              <RenderedEmail
+                                html={item.original?.html}
+                                text={item.original?.text || item.body}
+                              />
                               <MailFiles base={base} files={item.attachments} />
                             </article>
                           );

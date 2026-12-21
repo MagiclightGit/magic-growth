@@ -858,6 +858,7 @@ export type OutreachMessage = {
   checkedAt: string | null;
 };
 export type OutreachReply = {
+  original?: OutreachReplyOriginal | null;
   attachments?: MailFile[];
   resolution?: RiskResolution | null;
   unsubscribed?: boolean;

@@ -25,6 +25,7 @@ import {
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { MailFiles } from './mail-files';
+import { RenderedEmail } from './outreach-mail-preview';
 import { Input } from '@/components/ui/input';
 import { Textarea } from '@/components/ui/textarea';
 import { ErrorState, Loading } from '@/components/page-state';
@@ -1443,9 +1444,15 @@ function MailRecord({
                 </Button>
               )}
             </div>
-            <p className="mt-1 whitespace-pre-wrap break-words">
-              {reply.body || '无可显示的文本'}
-            </p>
+            {reply.original?.truncated && (
+              <p className="text-xs text-muted-foreground">
+                原文较长，仅展示已保存内容。
+              </p>
+            )}
+            <RenderedEmail
+              html={reply.original?.html}
+              text={reply.original?.text || reply.body}
+            />
             <MailFiles base={base} files={reply.attachments} />
             {isReplying && writable && (
               <ReplyComposer

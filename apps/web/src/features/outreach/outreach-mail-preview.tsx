@@ -10,6 +10,8 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { api, dateTime } from '@/lib/api';
+import { foldHtmlHistory, renderPlainMail } from './mail-history';
+import { MailFiles } from './mail-files';
 
 const mailTags = [
   'a',
@@ -50,15 +52,25 @@ const mailTags = [
   'u',
   'ul',
 ];
-import { MailFiles } from './mail-files';
 const mailAttributes = ['href', 'colspan', 'rowspan'];
 
-export function RenderedEmail({ html, text }: { html: string; text: string }) {
+export function RenderedEmail({
+  html,
+  text,
+}: {
+  html?: string | null;
+  text: string;
+}) {
   const ref = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const container = ref.current;
     if (!container) return;
     let active = true;
+    const plain = () =>
+      renderPlainMail(
+        container,
+        text.trim() ? text : '这封邮件没有可显示的正文。',
+      );
     const finish = () => {
       container.querySelectorAll('a').forEach((link) => {
         if (!/^(https?:\/\/|mailto:)/i.test(link.getAttribute('href') ?? '')) {
@@ -69,11 +81,11 @@ export function RenderedEmail({ html, text }: { html: string; text: string }) {
         link.rel = 'noopener noreferrer';
       });
       if (!container.textContent?.trim() && !container.querySelector('hr')) {
-        container.textContent = text || '这封邮件没有可显示的正文。';
-        container.classList.add('whitespace-pre-wrap');
-      }
+        plain();
+      } else foldHtmlHistory(container);
     };
     const render = async () => {
+      if (!html) return plain();
       if ('setHTML' in container && typeof container.setHTML === 'function') {
         container.setHTML(html, {
           sanitizer: { elements: mailTags, attributes: mailAttributes },
@@ -96,8 +108,7 @@ export function RenderedEmail({ html, text }: { html: string; text: string }) {
     };
     void render().catch(() => {
       if (!active) return;
-      container.textContent = text || '邮件格式无法显示。';
-      container.classList.add('whitespace-pre-wrap');
+      plain();
     });
     return () => {
       active = false;
@@ -168,14 +179,10 @@ export function MailPreview({
               邮件超过预览大小限制，显示已保存的正文。
             </p>
           )}
-          {original?.html ? (
-            <RenderedEmail html={original.html} text={original.text} />
-          ) : (
-            <div className="text-sm leading-relaxed whitespace-pre-wrap [overflow-wrap:anywhere]">
-              {(original?.text ?? reply.savedExcerpt).trim() ||
-                '这封邮件没有可显示的正文。'}
-            </div>
-          )}
+          <RenderedEmail
+            html={original?.html}
+            text={original?.text || reply.savedExcerpt}
+          />
           <MailFiles
             base={endpoint.split('/inbox/')[0]!}
             files={reply.attachments}

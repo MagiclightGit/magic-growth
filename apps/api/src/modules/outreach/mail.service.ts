@@ -616,6 +616,7 @@ export class MailService {
       .orderBy(asc(messages.createdAt));
     const messageReplies = await db
       .select({
+        original: replies.original,
         attachments: fileList(true),
         id: replies.id,
         rootId: replies.rootId,
