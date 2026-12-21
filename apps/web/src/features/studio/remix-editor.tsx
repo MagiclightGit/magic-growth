@@ -305,7 +305,7 @@ function Editor({
               setSource(clip);
               upload.reset();
               if (clip && !title.trim())
-                setTitle(`TikTok 改编 · ${clip.duration} 秒`);
+                setTitle(`视频改编 · ${clip.duration} 秒`);
             }}
           />
           <label className="block space-y-2 font-medium">

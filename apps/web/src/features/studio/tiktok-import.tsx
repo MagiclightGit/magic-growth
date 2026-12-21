@@ -3,7 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { Link2, Loader2 } from 'lucide-react';
 import { toast } from 'sonner';
 import {
-  tiktokLink,
+  publicVideoLink,
   type ImportedClip,
   type TikTokTask,
 } from '@guangmo/contracts';
@@ -74,7 +74,7 @@ export function TikTokImport({
     if (job.status === 'ready' && job.clip && applied.current !== id) {
       applied.current = id;
       onSelect(job.clip);
-      toast.success('已选用 TikTok 原片');
+      toast.success('已选用原片');
     }
   }, [job, id, onSelect, product]);
   const busy =
@@ -86,7 +86,7 @@ export function TikTokImport({
       job?.status !== 'ready'
     );
   const valid =
-    tiktokLink(link) &&
+    publicVideoLink(link) &&
     /^\d+$/.test(start) &&
     Number(start) < 300 &&
     (!seconds ||
@@ -113,7 +113,7 @@ export function TikTokImport({
       <div className="flex flex-wrap items-center justify-between gap-1">
         <span className="flex items-center gap-1 font-medium">
           <Link2 className="size-4 text-primary" />
-          TikTok 链接导入
+          多平台视频链接导入
         </span>
         <span className="text-muted-foreground">不消耗生成积分</span>
       </div>
@@ -121,9 +121,9 @@ export function TikTokImport({
         <div className="flex flex-wrap gap-2">
           <Input
             id="tiktok-link"
-            aria-label="TikTok 视频链接"
+            aria-label="公开视频链接"
             className="h-8 min-w-0 flex-[1_1_150px] text-xs"
-            placeholder="粘贴 TikTok 视频分享链接"
+            placeholder="粘贴单条公开视频的 HTTPS 链接"
             value={link}
             maxLength={2048}
             onChange={(e) => {
@@ -160,14 +160,16 @@ export function TikTokImport({
         </div>
       </fieldset>
       <p className="leading-5 text-muted-foreground">
-        仅导入自有或已获授权的公开视频。最多截取 {seconds || maxSeconds}{' '}
-        秒，较短则保留实际时长。
+        可尝试
+        TikTok、Instagram、YouTube、Facebook、X、Pinterest、抖音、小红书、B
+        站等。仅导入自有或获授权的公开单视频，最多截取 {seconds || maxSeconds}{' '}
+        秒。平台限制下载时请改用本地上传。
       </p>
       <div aria-live="polite">
         {link && !valid ? (
           <p className="text-destructive">
-            {!tiktokLink(link)
-              ? '请粘贴单条 TikTok 视频的 HTTPS 链接'
+            {!publicVideoLink(link)
+              ? '请使用单条视频的 HTTPS 链接，Instagram 请使用 Reel 或单视频帖原链接'
               : '起点为 0–299 秒，时长为 1–60 秒，请填写整数'}
           </p>
         ) : error ? (
@@ -207,7 +209,9 @@ export function TikTokImport({
                 rel="noreferrer"
                 title={t.link}
               >
-                {t.link.split('/').slice(3).join('/')}
+                {new URL(t.link).hostname.replace(/^www\./, '')} ·{' '}
+                {new URL(t.link).pathname.slice(1)}
+                {new URL(t.link).searchParams.get('v')}
               </a>
               <span>
                 {t.start}s 起 · {t.clip?.duration ?? t.seconds}s

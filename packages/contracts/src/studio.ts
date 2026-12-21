@@ -825,6 +825,10 @@ export const socialPublish = z
 export type SocialPublish = z.infer<typeof socialPublish>;
 export type SocialAccount = z.infer<typeof socialTarget> & { name: string };
 export interface SocialJob {
+  version: number;
+  mediaUrl: string | null;
+  coverUrl: string | null;
+  caption: string;
   id: string;
   videoId: string;
   platform: SocialPlatform;

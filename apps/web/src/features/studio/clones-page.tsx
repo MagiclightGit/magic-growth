@@ -234,7 +234,7 @@ export default function StudioClonesPage() {
     <div className="min-w-0 space-y-3">
       <PageHeading
         title="爆款视频复刻"
-        description="AI 拆解复刻和视频改编均支持导入 TikTok 链接或上传原片。成片自动存入当前产品的视频库。"
+        description="AI 拆解复刻和视频改编均支持多平台视频链接导入或上传原片。成片自动存入当前产品的视频库。"
         action={
           <div className="flex flex-wrap items-center gap-2">
             <Button variant="outline" size="sm" asChild>
@@ -276,7 +276,7 @@ export default function StudioClonesPage() {
                 }}
               >
                 <Link2 />
-                导入 TikTok
+                链接导入
               </Button>
             )}
             {writable && (
@@ -644,7 +644,7 @@ function CreateCloneForm({
         <div>
           <h2 className="text-sm font-semibold">新建爆款视频复刻</h2>
           <p className="text-xs text-muted-foreground">
-            导入 TikTok 视频或上传本地原片，AI
+            导入公开视频链接或上传本地原片，AI
             会自动拆解爆点、分镜框架、所需资产和生成提示词。
           </p>
         </div>

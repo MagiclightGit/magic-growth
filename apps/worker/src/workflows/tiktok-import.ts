@@ -62,8 +62,9 @@ export async function pollTikTok(db: Database, secret: string | undefined) {
     if (!secret || !(await getWorkerMagicLightSession(db, secret)))
       throw new Error();
     dir = await mkdtemp('/tmp/studio-tt-');
-    message =
-      '无法获取视频，请检查是否为可访问的 TikTok 公开视频，或改用本地上传';
+    message = input.link.startsWith('https://www.instagram.com/')
+      ? '无法获取 Instagram 视频，请确认是无需登录的公开 Reel 或单视频帖，或改用本地上传'
+      : '无法获取视频，请确认无需登录且平台允许下载，或改用本地上传';
     const { stdout } = await promisify(execFile)(
       '/opt/media/bin/python',
       [
@@ -81,6 +82,12 @@ export async function pollTikTok(db: Database, secret: string | undefined) {
         maxBuffer: 65536,
       },
     ).catch((e: NodeJS.ErrnoException) => {
+      if (Number(e.code) === 4)
+        message = '请使用单条公开视频，不支持合集、轮播或直播';
+      if (Number(e.code) === 5)
+        message = '未匹配到平台解析器，请换用视频原链接或本地上传';
+      if (Number(e.code) === 6)
+        message = '原片超过 100 MB，请先在本地裁剪后上传';
       if (Number(e.code) === 3)
         message = '转码失败或截取起点超出原片，请调整截取范围';
       if (e.code === 'ENOENT') message = 'Worker 未安装视频导入工具';

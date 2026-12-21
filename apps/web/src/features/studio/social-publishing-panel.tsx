@@ -1,4 +1,12 @@
 import { useState } from 'react';
+import { CirclePlay } from 'lucide-react';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogTitle,
+  DialogTrigger,
+} from '@/components/ui/dialog';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { toast } from 'sonner';
 import { api, post, dateTime } from '@/lib/api';
@@ -24,6 +32,86 @@ const states: Record<string, string> = {
   failed: '失败',
   cancelled: '已取消',
 };
+function PostPreview({ job }: { job: SocialJob }) {
+  const [brokenCover, setBrokenCover] = useState(false);
+  const [brokenVideo, setBrokenVideo] = useState(false);
+  const cover = brokenCover ? undefined : (job.coverUrl ?? undefined);
+  const account = `${socialLabels[job.platform]} · ${job.name}`;
+  return (
+    <Dialog onOpenChange={() => setBrokenVideo(false)}>
+      <DialogTrigger asChild>
+        <button
+          type="button"
+          className="flex w-full items-center gap-2 rounded text-left hover:bg-muted focus-visible:ring-2 focus-visible:ring-primary"
+        >
+          <span className="relative grid h-16 w-12 shrink-0 place-items-center overflow-hidden rounded bg-muted">
+            {cover && (
+              <img
+                loading="lazy"
+                alt=""
+                src={cover}
+                onError={() => setBrokenCover(true)}
+                className="absolute inset-0 size-full object-cover"
+              />
+            )}
+            <CirclePlay className="relative size-6 rounded-full bg-black/60 text-white" />
+          </span>
+          <span className="min-w-0">
+            <span className="block truncate">{account}</span>
+            <span className="line-clamp-2 text-primary">
+              {job.title || '预览帖子'}
+            </span>
+            <span className="block text-xs text-muted-foreground">
+              {dateTime(job.scheduledAt)}
+            </span>
+          </span>
+        </button>
+      </DialogTrigger>
+      <DialogContent className="max-h-[90dvh] grid-cols-1 overflow-y-auto p-4 sm:max-w-2xl sm:p-6">
+        <DialogTitle>帖子预览 · 版本 {job.version}</DialogTitle>
+        <DialogDescription className="break-all">
+          {account} · {states[job.status]} · 计划时间{' '}
+          {dateTime(job.scheduledAt)}
+        </DialogDescription>
+        {job.mediaUrl && !brokenVideo ? (
+          <video
+            controls
+            playsInline
+            preload="metadata"
+            poster={cover}
+            src={job.mediaUrl}
+            onError={() => setBrokenVideo(true)}
+            className="max-h-[48dvh] w-full rounded bg-black"
+          />
+        ) : (
+          <p className="text-sm text-muted-foreground">
+            视频暂时无法播放，请检查素材是否可用。
+          </p>
+        )}
+        {job.platform === 'YOUTUBE' && (
+          <h3 className="break-all font-medium">{job.title}</h3>
+        )}
+        <p className="whitespace-pre-wrap break-words text-sm">
+          {job.caption || '未填写文案'}
+        </p>
+        {job.error && (
+          <p className="break-words text-sm text-destructive">{job.error}</p>
+        )}
+        {job.url && (
+          <a
+            className="text-sm text-primary"
+            href={job.url}
+            target="_blank"
+            rel="noreferrer"
+          >
+            查看原帖
+          </a>
+        )}
+      </DialogContent>
+    </Dialog>
+  );
+}
+
 export function SocialPublishingPanel({
   product,
   video,
@@ -387,11 +475,8 @@ export function SocialPublishingPanel({
               <TableBody>
                 {records.map((j) => (
                   <TableRow key={j.id}>
-                    <TableCell className="max-w-44 whitespace-normal break-all">
-                      {socialLabels[j.platform]} · {j.name}
-                      <p className="text-muted-foreground">
-                        {j.title} · {dateTime(j.scheduledAt)}
-                      </p>
+                    <TableCell className="w-full max-w-44 whitespace-normal break-all">
+                      <PostPreview job={j} />
                       {j.error && <p className="text-destructive">{j.error}</p>}
                     </TableCell>
                     <TableCell>

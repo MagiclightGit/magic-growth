@@ -249,6 +249,12 @@ export class SocialPublishingService {
         id: jobs.id,
         videoId: jobs.videoId,
         name: jobs.name,
+        version: r.version,
+        mediaUrl: r.mediaUrl,
+        coverUrl: sql<
+          string | null
+        >`coalesce(${jobs.content}->>'coverUrl', ${r.coverUrl})`,
+        caption: sql<string>`coalesce(${jobs.content}->>'caption', '')`,
         title: sql<string>`coalesce(nullif(${jobs.content}->>'title', ''),left(${jobs.content}->>'caption', 60))`,
         platform: jobs.platform,
         status: jobs.status,
@@ -257,6 +263,8 @@ export class SocialPublishingService {
         scheduledAt: jobs.scheduledAt,
       })
       .from(jobs)
+      .innerJoin(v, and(eq(v.id, jobs.videoId), eq(v.product, jobs.product)))
+      .innerJoin(r, and(eq(r.id, jobs.revisionId), eq(r.videoId, v.id)))
       .where(
         and(
           eq(jobs.product, product),
