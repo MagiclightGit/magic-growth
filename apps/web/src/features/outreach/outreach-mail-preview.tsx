@@ -10,7 +10,11 @@ import {
   DialogTrigger,
 } from '@/components/ui/dialog';
 import { api, dateTime } from '@/lib/api';
-import { foldHtmlHistory, renderPlainMail } from './mail-history';
+import {
+  foldHtmlHistory,
+  renderPlainMail,
+  missingReplyText,
+} from './mail-history';
 import { MailFiles } from './mail-files';
 
 const mailTags = [
@@ -25,6 +29,7 @@ const mailTags = [
   'dl',
   'dt',
   'em',
+  'font',
   'h1',
   'h2',
   'h3',
@@ -82,7 +87,14 @@ export function RenderedEmail({
       });
       if (!container.textContent?.trim() && !container.querySelector('hr')) {
         plain();
-      } else foldHtmlHistory(container);
+      } else {
+        foldHtmlHistory(container);
+        const visible = container.cloneNode(true) as HTMLElement;
+        visible
+          .querySelectorAll('details,blockquote')
+          .forEach((node) => node.remove());
+        if (missingReplyText(text, visible.textContent ?? '')) plain();
+      }
     };
     const render = async () => {
       if (!html) return plain();

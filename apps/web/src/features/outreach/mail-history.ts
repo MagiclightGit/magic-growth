@@ -27,6 +27,17 @@ export function splitMailText(text: string) {
   };
 }
 
+export function missingReplyText(text: string, rendered: string) {
+  const normalize = (value: string) =>
+    value.replace(/[^\p{L}\p{N}]/gu, '').toLowerCase();
+  const opening = normalize(
+    splitMailText(text).body.split(
+      /\r?\n(?:On [^\n]+ wrote:|[^\n]+写道：|> )/i,
+    )[0] ?? '',
+  ).slice(0, 64);
+  return Boolean(opening) && !normalize(rendered).includes(opening);
+}
+
 function fold(content: DocumentFragment | string) {
   const details = document.createElement('details');
   details.className = 'mt-2';

@@ -1,5 +1,5 @@
 import { IntentBadges } from './intent-badges';
-import { useMemo, useState } from 'react';
+import { useMemo, useRef, useState } from 'react';
 import {
   useInfiniteQuery,
   useMutation,
@@ -105,6 +105,7 @@ export function OutreachInbox({
   const [typeFilter, setTypeFilter] = useState('');
   const [search, setSearch] = useState('');
   const [selectedId, setSelectedId] = useState<string | null>(null);
+  const reader = useRef<HTMLDivElement>(null);
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
   const [drafts, setDrafts] = useState<Record<string, ReplyDraft>>({});
   const [notice, setNotice] = useState('');
@@ -195,7 +196,6 @@ export function OutreachInbox({
 
   const activeRow =
     filteredRows.find((row) => row.id === selectedId) ??
-    rows.find((row) => row.id === selectedId) ??
     filteredRows[0] ??
     null;
 
@@ -447,19 +447,24 @@ export function OutreachInbox({
                 {filteredRows.map((row) => {
                   const selected = row.id === activeId;
                   const status = rowReplyStatus(row);
-                  const hasDraft = Boolean(drafts[row.id]?.body.trim());
+                  const hasDraft = Boolean(
+                    drafts[row.id]?.body.trim() ||
+                    drafts[row.id]?.files?.length,
+                  );
                   return (
                     <li key={row.id}>
                       <button
                         type="button"
+                        aria-current={selected ? 'true' : undefined}
                         onClick={() => {
+                          reader.current?.scrollTo(0, 0);
                           setSelectedId(row.id);
                           setMobileDetailOpen(true);
                           setNotice('');
                         }}
                         className={`block w-full border-l-2 px-3 py-2.5 text-left transition-colors ${
                           selected
-                            ? 'border-l-primary bg-primary/[0.05]'
+                            ? 'border-l-primary bg-primary/10'
                             : 'border-l-transparent hover:bg-muted/40'
                         }`}
                       >
@@ -475,7 +480,9 @@ export function OutreachInbox({
                           {row.subject}
                         </p>
                         <p className="mt-0.5 line-clamp-2 text-xs text-muted-foreground">
-                          {row.excerpt || '点击查看回信原文'}
+                          {row.excerpt.split(
+                            /\r?\n(?:On [^\n]+ wrote:|[^\n]+写道：|> )/i,
+                          )[0] || '点击查看回信原文'}
                         </p>
                         <div className="mt-2 flex flex-wrap items-center gap-1.5">
                           <Badge variant={status.variant}>{status.label}</Badge>
@@ -646,7 +653,11 @@ export function OutreachInbox({
                 </div>
 
                 {/* Conversation timeline */}
-                <div className="flex-1 space-y-3 overflow-y-auto p-4 lg:max-h-[460px]">
+                <div
+                  key={`reader-${activeId}`}
+                  ref={reader}
+                  className="flex-1 space-y-3 overflow-y-auto p-4 lg:max-h-[460px]"
+                >
                   {detailQuery.isPending && <Loading />}
                   {detailQuery.error && (
                     <ErrorState
@@ -655,13 +666,11 @@ export function OutreachInbox({
                     />
                   )}
 
-                  {detail && (
-                    <>
-                      {/* Collapsible original outreach email */}
-                      <OriginalOutreachCard root={detail.thread.root} />
-
-                      {/* Chronological messages */}
-                      {detail.thread.items.map((item) => {
+                  {detail &&
+                    (() => {
+                      const renderItem = (
+                        item: OutreachInboxDetail['thread']['items'][number],
+                      ) => {
                         if (item.kind === 'inbound') {
                           const isCurrent = item.id === detail.id;
                           return (
@@ -675,7 +684,11 @@ export function OutreachInbox({
                             >
                               <div className="mb-2 flex flex-wrap items-center justify-between gap-2 border-b pb-2">
                                 <div className="flex flex-wrap items-center gap-1.5">
-                                  <Badge variant="success">创作者来信</Badge>
+                                  <Badge
+                                    variant={isCurrent ? 'info' : 'success'}
+                                  >
+                                    {isCurrent ? '当前来信' : '创作者来信'}
+                                  </Badge>
                                   <IntentBadges
                                     reply={item}
                                     base={base}
@@ -805,9 +818,31 @@ export function OutreachInbox({
                             <MailFiles base={base} files={item.attachments} />
                           </article>
                         );
-                      })}
-                    </>
-                  )}
+                      };
+                      const current = detail.thread.items.find(
+                        (item) =>
+                          item.kind === 'inbound' && item.id === activeId,
+                      );
+                      const others = detail.thread.items
+                        .filter((item) => item !== current)
+                        .reverse();
+                      return (
+                        <>
+                          {current ? (
+                            renderItem(current)
+                          ) : (
+                            <p role="alert">未找到当前来信，请刷新后重试。</p>
+                          )}
+                          <details className="space-y-3">
+                            <summary className="cursor-pointer rounded-md border bg-card px-3 py-2 text-xs font-medium text-primary hover:bg-muted">
+                              其他往来（{others.length + 1} 封） · 最新在前
+                            </summary>
+                            {others.map(renderItem)}
+                            <OriginalOutreachCard root={detail.thread.root} />
+                          </details>
+                        </>
+                      );
+                    })()}
                 </div>
 
                 {/* Inline reply composer */}

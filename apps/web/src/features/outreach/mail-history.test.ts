@@ -1,5 +1,17 @@
 import { expect, it } from 'vitest';
-import { splitMailText } from './mail-history';
+import { splitMailText, missingReplyText } from './mail-history';
+
+it('detects a missing reply even when a greeting and quote remain', () => {
+  const message =
+    'Hi Gigi,\n\nPlease review the video outline.\n\nOn Sunday Gigi wrote:\n> Hi Henry';
+  expect(missingReplyText(message, 'Hi Gigi, On Sunday Gigi wrote:')).toBe(
+    true,
+  );
+  expect(
+    missingReplyText(message, 'Hi Gigi,Please review the video outline.'),
+  ).toBe(false);
+  expect(missingReplyText('', 'HTML only')).toBe(false);
+});
 
 it('collapses Gmail history including nested quotes', () => {
   const header = 'On Sun, Dec 20, 2026 at 2:43 PM <a@example.org> wrote:';
