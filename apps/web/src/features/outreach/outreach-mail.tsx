@@ -1,4 +1,5 @@
 import { IntentBadges } from './intent-badges';
+import { SubscriptionConfirm } from './subscription-confirm';
 import {
   useId,
   useLayoutEffect,
@@ -99,6 +100,10 @@ export function CreatorDetail({
   const { creator, messages, replies } = detail.data ?? {};
   const canEdit = writable && !creator?.deletedAt;
   const savedContact = creator?.engagement?.contact?.email;
+  const suppressedMail = messages?.find(
+    (mail) =>
+      mail.unsubscribed && mail.recipient === (savedContact || creator?.email),
+  );
   const mailboxBlock = creator?.unsubscribed
     ? '此联系人已退订。'
     : !mailbox
@@ -213,7 +218,17 @@ export function CreatorDetail({
             )}
             {creator &&
               (creator.unsubscribed ? (
-                <Badge variant="neutral">已退订</Badge>
+                <>
+                  <Badge variant="danger">已退订</Badge>
+                  {admin && canEdit && suppressedMail && (
+                    <RevokeButton
+                      key={suppressedMail.id}
+                      base={base}
+                      mail={suppressedMail}
+                      onChange={refresh}
+                    />
+                  )}
+                </>
               ) : savedContact ? (
                 <Badge variant="success">可发信</Badge>
               ) : creator.email ? (
@@ -1276,6 +1291,37 @@ function Compose({
   );
 }
 
+function RevokeButton({
+  base,
+  mail,
+  onChange,
+}: {
+  base: string;
+  mail: OutreachMessage;
+  onChange: (message: string) => void;
+}) {
+  const revoke = useMutation({
+    mutationFn: () =>
+      post(`${base}/messages/${mail.id}/revoke-unsubscribe`, {}),
+    onSuccess: () => onChange('已撤销退订。仍在队列中的邮件会按原计划处理。'),
+  });
+  return (
+    <>
+      <SubscriptionConfirm
+        recipient={mail.recipient}
+        revoke
+        disabled={revoke.isPending}
+        onConfirm={() => revoke.mutate()}
+      />
+      {revoke.error && (
+        <span role="alert" className="text-xs text-status-danger-fg">
+          {revoke.error.message}
+        </span>
+      )}
+    </>
+  );
+}
+
 function MailRecord({
   base,
   creatorName,
@@ -1305,7 +1351,6 @@ function MailRecord({
     | 'send-now'
     | 'followup'
     | 'unsubscribe'
-    | 'revoke-unsubscribe'
     | 'retry'
     | 'stop-followups'
   >();
@@ -1324,13 +1369,11 @@ function MailRecord({
             ? '已改为立即发送，Worker 将在约 15 秒内发出。'
             : kind === 'unsubscribe'
               ? '已登记退订，发件池将停止向此地址发送。'
-              : kind === 'revoke-unsubscribe'
-                ? '已撤销退订。仍在队列中的邮件会按原计划处理。'
-                : kind === 'retry'
-                  ? '已申请重试，Worker 将重新检查发送条件。'
-                  : kind === 'stop-followups'
-                    ? '此邀约的自动跟进已停止。'
-                    : '已安排同线程跟进。',
+              : kind === 'retry'
+                ? '已申请重试，Worker 将重新检查发送条件。'
+                : kind === 'stop-followups'
+                  ? '此邀约的自动跟进已停止。'
+                  : '已安排同线程跟进。',
       );
     },
   });
@@ -1368,6 +1411,9 @@ function MailRecord({
           {mailStatus[mail.status][0]}
         </Badge>
         {mail.unsubscribed && <Badge variant="danger">收件人已退订</Badge>}
+        {mail.unsubscribed && admin && (
+          <RevokeButton base={base} mail={mail} onChange={onChange} />
+        )}
         {mail.replyToReplyId ? (
           <Badge variant="info">同线程回复</Badge>
         ) : (
@@ -1530,21 +1576,15 @@ function MailRecord({
                 安排第 {nextStep} 次跟进
               </Button>
             )}
-          {!mail.parentId &&
-            (mail.status !== 'queued' || mail.unsubscribed) &&
-            (!mail.unsubscribed || admin) && (
-              <Button
-                variant="outline"
-                size="sm"
-                onClick={() =>
-                  setAction(
-                    mail.unsubscribed ? 'revoke-unsubscribe' : 'unsubscribe',
-                  )
-                }
-              >
-                {mail.unsubscribed ? '撤销退订' : '登记退订'}
-              </Button>
-            )}
+          {!mail.parentId && mail.status !== 'queued' && !mail.unsubscribed && (
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setAction('unsubscribe')}
+            >
+              登记退订
+            </Button>
+          )}
           {showRetry && (
             <Button
               variant="outline"
@@ -1607,7 +1647,6 @@ function MailRecord({
       {(action === 'cancel' ||
         action === 'send-now' ||
         action === 'unsubscribe' ||
-        action === 'revoke-unsubscribe' ||
         action === 'retry') && (
         <div className="space-y-2">
           <p className="text-xs text-muted-foreground">
@@ -1617,9 +1656,7 @@ function MailRecord({
                 ? '将计划发送时间改为现在，Worker 将在约 15 秒内立即发出。'
                 : action === 'unsubscribe'
                   ? '退订后将停止向此地址发送所有建联邮件。'
-                  : action === 'revoke-unsubscribe'
-                    ? `撤销后，整个发件池都可向 ${mail.recipient} 发信。仍在队列中的邮件可能按原计划发出。`
-                    : 'Worker 将复查权限、回复和退订后重试。'}
+                  : 'Worker 将复查权限、回复和退订后重试。'}
           </p>
           <div className="flex flex-wrap gap-2">
             <Button
@@ -1634,9 +1671,7 @@ function MailRecord({
                   ? '确认立即发送'
                   : action === 'unsubscribe'
                     ? '确认退订'
-                    : action === 'revoke-unsubscribe'
-                      ? '确认撤销退订'
-                      : '确认重试'}
+                    : '确认重试'}
             </Button>
             <Button
               size="sm"

@@ -1,4 +1,5 @@
 import { IntentBadges } from './intent-badges';
+import { SubscriptionConfirm } from './subscription-confirm';
 import { useMemo, useRef, useState } from 'react';
 import {
   useInfiniteQuery,
@@ -606,32 +607,54 @@ export function OutreachInbox({
 
                     {actorId &&
                       (!activeRow.ownerId || activeRow.ownerId === actorId) && (
-                        <select
-                          aria-label="回信分类"
-                          value={activeRow.category ?? ''}
-                          disabled={review.isPending}
-                          onChange={(event) => {
-                            const parsed = replyCategory.safeParse(
-                              event.target.value,
-                            );
-                            if (parsed.success) {
-                              review.mutate({
-                                id: activeRow.id,
-                                category: parsed.data,
-                              });
-                            }
-                          }}
-                          className="h-8 rounded-md border border-input bg-card px-2 text-xs text-foreground"
-                        >
-                          <option value="" disabled>
-                            标记分类…
-                          </option>
-                          {replyCategory.options.map((cat) => (
-                            <option key={cat} value={cat}>
-                              {cat}
+                        <>
+                          <select
+                            aria-label="回信分类"
+                            value={activeRow.category ?? ''}
+                            disabled={review.isPending}
+                            onChange={(event) => {
+                              const parsed = replyCategory.safeParse(
+                                event.target.value,
+                              );
+                              if (parsed.success && parsed.data !== '退订') {
+                                review.mutate({
+                                  id: activeRow.id,
+                                  category: parsed.data,
+                                });
+                              }
+                            }}
+                            className="h-8 rounded-md border border-input bg-card px-2 text-xs text-foreground"
+                          >
+                            <option value="" disabled>
+                              标记分类…
                             </option>
-                          ))}
-                        </select>
+                            {activeRow.category === '退订' && (
+                              <option disabled value="退订">
+                                退订
+                              </option>
+                            )}
+                            {replyCategory.options
+                              .filter((cat) => cat !== '退订')
+                              .map((cat) => (
+                                <option key={cat} value={cat}>
+                                  {cat}
+                                </option>
+                              ))}
+                          </select>
+                          {!activeRow.unsubscribed && (
+                            <SubscriptionConfirm
+                              key={activeRow.id}
+                              recipient={activeRow.sender}
+                              disabled={review.isPending}
+                              onConfirm={() =>
+                                review.mutate({
+                                  id: activeRow.id,
+                                  category: '退订',
+                                })
+                              }
+                            />
+                          )}
+                        </>
                       )}
 
                     {activeRow.ownerId && activeRow.ownerId !== actorId && (
