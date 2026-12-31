@@ -13,7 +13,7 @@ import {
   replyAddress,
   resolveThreading,
   type MailThreading,
-} from './resend.js';
+} from './mail-threading.js';
 import { delegatedGmailGrant } from './gmail-delegation.js';
 import { replyOriginal } from './reply-original.js';
 

@@ -1,3 +1,4 @@
+import { SharedMailController } from './modules/shared-mail/shared-mail.controller.js';
 import { OutreachModule } from './modules/outreach/outreach.module.js';
 import { SourcesModule } from './modules/sources/sources.module.js';
 import { BriefsModule } from './modules/briefs/briefs.module.js';
@@ -39,7 +40,12 @@ import { ResearchModule } from './modules/research/research.module.js';
     StudioModule,
     FeedbackModule,
   ],
-  controllers: [HealthController, ProfileController, MembersController],
+  controllers: [
+    HealthController,
+    ProfileController,
+    MembersController,
+    SharedMailController,
+  ],
   providers: [{ provide: APP_GUARD, useClass: AuthGuard }],
 })
 export class AppModule {}

@@ -1,5 +1,6 @@
 import { pollTikTok } from './workflows/tiktok-import.js';
 import { reconcileSocial } from './workflows/social.js';
+import { pollTestMailbox } from './workflows/shared-mail.js';
 import { reconcileOutreach } from './workflows/outreach.js';
 import { pollAttachmentSync } from './workflows/attachment-sync.js';
 import { reconcileCreatorDiscovery } from './workflows/creator-discovery.js';
@@ -439,6 +440,15 @@ function pollOutreach() {
     });
 }
 const outreachTimer = setInterval(pollOutreach, 15000);
+let testMailTick: Promise<void> | undefined;
+const testMailTimer = setInterval(() => {
+  if (testMailTick) return;
+  testMailTick = pollTestMailbox(db)
+    .catch(() => console.error('Tattoo mail reconciliation failed'))
+    .finally(() => {
+      testMailTick = undefined;
+    });
+}, 60000);
 let attachmentTick: Promise<void> | undefined;
 const attachmentTimer = setInterval(() => {
   if (attachmentTick) return;
@@ -532,6 +542,8 @@ console.log('Guangmo research worker started.');
 async function shutdown() {
   clearInterval(timer);
   clearInterval(outreachTimer);
+  clearInterval(testMailTimer);
+  await testMailTick;
   clearInterval(attachmentTimer);
   clearInterval(discoveryTimer);
   clearInterval(verificationTimer);

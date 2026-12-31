@@ -1,3 +1,5 @@
+export * from './shared-mail.js';
+import * as sharedMail from './schema/shared-mail.js';
 import * as collection from './schema/collection.js';
 import { dailyBriefs } from './schema/briefs.js';
 import { drizzle } from 'drizzle-orm/node-postgres';
@@ -12,6 +14,7 @@ import * as growth from './schema/growth.js';
 import * as studio from './schema/studio.js';
 import * as feedback from './schema/feedback.js';
 export const schema = {
+  ...sharedMail,
   ...auth,
   ...researchConversations,
   ...growth,
@@ -25,6 +28,7 @@ export const schema = {
   ...feedback,
 };
 export {
+  sharedMail,
   auth,
   growth,
   outreach,

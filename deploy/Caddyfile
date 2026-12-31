@@ -5,8 +5,13 @@
 		Referrer-Policy strict-origin-when-cross-origin
 		X-Frame-Options DENY
 	}
+	@blockedMail {
+		path /api/internal/mail /api/internal/mail/*
+		not remote_ip {$TATTOO_MAIL_SOURCE:127.0.0.1}
+	}
 	@api path /api /api/*
 	handle @api {
+		respond @blockedMail 403
 		reverse_proxy api:3001 {
 			flush_interval -1
 		}

@@ -7,7 +7,7 @@ import {
   replyAddress,
   resolveThreading,
   type MailThreading,
-} from './resend.js';
+} from './mail-threading.js';
 import { replyOriginal } from './reply-original.js';
 
 export class GmailTransportError extends Error {
