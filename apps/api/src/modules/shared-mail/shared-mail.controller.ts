@@ -21,6 +21,7 @@ import {
 } from '@nestjs/common';
 import {
   mailFeed,
+  mailboxPage,
   mailStatus,
   queueTestMail,
   tattooTenant,
@@ -52,7 +53,7 @@ class MailGuard {
 
 const testMail = z.strictObject({
   mailbox: z.literal('tattoo'),
-  purpose: z.literal('test'),
+  purpose: z.enum(['test', 'confirm', 'marketing']),
   to: z.email().max(254).toLowerCase(),
   subject: z
     .string()
@@ -91,7 +92,23 @@ export class SharedMailController {
       .safeParse(process.env.TATTOO_MAIL_ADDRESS);
     if (!mailbox.success) throw new ServiceUnavailableException();
     const { to, subject, text } = parsed.data;
-    if (!testRecipients().includes(to)) throw new ForbiddenException();
+    const purpose = parsed.data.purpose;
+    if (purpose === 'test') {
+      if (/^(marketing|confirm):/.test(key) || !testRecipients().includes(to))
+        throw new ForbiddenException();
+    } else {
+      if (
+        !key.startsWith(`${purpose}:`) ||
+        !z.uuid().safeParse(key.slice(purpose.length + 1)).success
+      )
+        throw new BadRequestException();
+      if (
+        process.env.TATTOO_MAIL_SUBSCRIPTIONS !== 'true' ||
+        (purpose === 'marketing' &&
+          process.env.TATTOO_MAIL_MARKETING !== 'true')
+      )
+        throw new ServiceUnavailableException();
+    }
     const row = await queueTestMail(this.database.db, {
       tenant: tattooTenant,
       requestKey: key,
@@ -118,6 +135,28 @@ export class SharedMailController {
     if (!row) throw new NotFoundException();
     if (row.status !== 'cancelled') throw new ConflictException(row);
     return row;
+  }
+
+  @Get('mailbox')
+  mailbox(@Query() input: unknown) {
+    const query = z
+      .strictObject({
+        folder: z.enum(['inbox', 'outbox']),
+        before: z
+          .string()
+          .regex(/^[1-9]\d*$/)
+          .transform(Number)
+          .pipe(z.int())
+          .optional(),
+      })
+      .safeParse(input);
+    if (!query.success) throw new BadRequestException();
+    return mailboxPage(
+      this.database.db,
+      tattooTenant,
+      query.data.folder,
+      query.data.before,
+    );
   }
 
   @Get('events')

@@ -135,6 +135,12 @@ export class GmailApiClient implements GmailClient {
       to: mail.recipient,
       subject: mail.subject,
       text: mail.body,
+      headers: mail.unsubscribeUrl
+        ? {
+            'List-Unsubscribe': `<${mail.unsubscribeUrl}>`,
+            'List-Unsubscribe-Post': 'List-Unsubscribe=One-Click',
+          }
+        : undefined,
       attachments: mimeFiles(mail.attachments),
       html: mail.htmlBody ?? undefined,
       messageId,

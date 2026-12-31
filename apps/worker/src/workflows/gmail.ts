@@ -186,6 +186,7 @@ export class GmailSmtpImapClient {
       body: string;
       htmlBody?: string | null;
       attachments?: OutgoingFiles;
+      unsubscribeUrl?: string;
     },
     threading?: MailThreading,
   ): Promise<{ messageId: string }> {

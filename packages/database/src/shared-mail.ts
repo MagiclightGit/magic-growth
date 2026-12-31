@@ -1,4 +1,4 @@
-import { and, eq, gt, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, lt, sql } from 'drizzle-orm';
 import type { Database } from './index.js';
 import {
   mailJobs as jobs,
@@ -90,6 +90,40 @@ export async function mailStatus(
   }
   const [row] = await db.select(summary).from(jobs).where(scope);
   return row;
+}
+
+export async function mailboxPage(
+  db: Database,
+  tenant: string,
+  folder: 'inbox' | 'outbox',
+  before?: number,
+) {
+  const rows = await db
+    .select({
+      eventId: events.eventId,
+      messageId: jobs.id,
+      occurredAt: events.occurredAt,
+      recipient: jobs.recipient,
+      subject: jobs.subject,
+      body: jobs.body,
+      status: jobs.status,
+      reply: events.text,
+    })
+    .from(events)
+    .innerJoin(jobs, eq(events.messageId, jobs.id))
+    .where(
+      and(
+        eq(jobs.tenant, tenant),
+        eq(events.type, folder === 'inbox' ? 'reply' : 'queued'),
+        before === undefined ? undefined : lt(events.eventId, before),
+      ),
+    )
+    .orderBy(desc(events.eventId))
+    .limit(21);
+  return {
+    items: rows.slice(0, 20),
+    next: rows.length > 20 ? rows[19]!.eventId : null,
+  };
 }
 
 export async function mailFeed(db: Database, tenant: string, after: number) {

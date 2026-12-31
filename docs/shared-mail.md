@@ -1,5 +1,9 @@
 # Tattoo 内部测试邮件
 
+正式路径单独启用：API 和 Worker 配置 `TATTOO_MAIL_SUBSCRIPTIONS=true` 接受 confirm，`TATTOO_MAIL_MARKETING=true` 接受 marketing，仍需 Worker 和 SEND 总开关。请求编号为用途加冒号及运营库分配的 UUID，不记录或展示。Worker 在提交 Gmail 前回查固定运营域名，失败即停止该封，自动追加确认或退订链接。测试仍限白名单和 10 封，整个邮箱滚动 24 小时封顶 1000 封（含测试、确认与不确定状态）。先更新 Worker 再开放 API。关闭营销开关不影响退订。
+
+`GET /api/internal/mail/v1/mailbox?folder=inbox|outbox&before=事件编号` 使用相同服务鉴权，限定 Tattoo 租户。首屏省略 before，每页最多 20 条，next 为下一页上界，null 表示结束。inbox 仅含关联回复，outbox 按入队时间展示当前状态。正文仅供管理员查看，不写日志。
+
 生产 Compose 默认使用 `tattoo@magiclightai.com`，收件名单为空，收发开关关闭。将邮箱追加到 Worker 的 `GMAIL_DELEGATION_MAILBOXES`，保留原有建联地址。Caddy 的 `TATTOO_MAIL_SOURCE` 默认为回环地址，仅在确认直连的 TKE 固定出口或专用内网源地址后设置为该地址；若经过共享代理，不要放行代理地址。先核验非授权来源被拒绝，再启用测试。
 
 1. 先用受控环境执行已审查的 `0051_shared_mail.sql` 迁移，兼容试运行版本已建的邮件表。内网网关仅允许 Tattoo API 访问 `/api/internal/mail/v1`，公网入口阻断该路径。该路由使用独立服务鉴权而非成员会话。

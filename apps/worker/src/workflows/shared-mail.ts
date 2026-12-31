@@ -46,11 +46,29 @@ async function claim(db: Database, mailbox: string) {
           sql`${jobs.updated} >= now() - interval '24 hours'`,
         ),
       );
-    if (!used || used.count >= 10) return;
+    if (!used || used.count >= 1000) return;
+    const testScope = sql`${jobs.requestKey} not like 'marketing:%' and ${jobs.requestKey} not like 'confirm:%'`;
+    const [tests] = await transaction
+      .select({ count: sql<number>`count(*)::int` })
+      .from(jobs)
+      .where(
+        and(
+          scope,
+          testScope,
+          inArray(jobs.status, ['sending', 'uncertain', 'sent']),
+          sql`${jobs.updated} >= now() - interval '24 hours'`,
+        ),
+      );
     const [next] = await transaction
       .select()
       .from(jobs)
-      .where(and(scope, eq(jobs.status, 'queued')))
+      .where(
+        and(
+          scope,
+          eq(jobs.status, 'queued'),
+          tests && tests.count < 10 ? undefined : sql`not (${testScope})`,
+        ),
+      )
       .orderBy(jobs.created)
       .limit(1)
       .for('update', { skipLocked: true });
@@ -62,6 +80,51 @@ async function claim(db: Database, mailbox: string) {
     await recordMailEvent(transaction, { messageId: next.id, type: 'sending' });
     return next;
   });
+}
+
+const preferences = 'https://api.magictattoo.ai/tattoo-ops/preferences';
+export async function subscriberContent(
+  job: Pick<Job, 'requestKey' | 'recipient' | 'body'>,
+) {
+  const [purpose, id] = job.requestKey.split(':');
+  if (
+    !id ||
+    !/^([a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12})$/.test(
+      id,
+    )
+  )
+    return;
+  if (
+    process.env.TATTOO_MAIL_SUBSCRIPTIONS !== 'true' ||
+    (purpose !== 'confirm' &&
+      (purpose !== 'marketing' || process.env.TATTOO_MAIL_MARKETING !== 'true'))
+  )
+    return;
+  const response = await fetch(`${preferences}/check/${id}`, {
+    method: 'POST',
+    redirect: 'error',
+    headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ purpose, recipient: job.recipient }),
+    signal: AbortSignal.timeout(5000),
+  });
+  if (!response.ok) return;
+  const decision: unknown = await response.json();
+  if (
+    !decision ||
+    typeof decision !== 'object' ||
+    !('allowed' in decision) ||
+    decision.allowed !== true
+  )
+    return;
+  if (purpose === 'confirm')
+    return {
+      body: `${job.body}\n\nConfirm subscription: ${preferences}/confirm/${id}`,
+    };
+  const unsubscribeUrl = `${preferences}/unsubscribe/${id}`;
+  return {
+    body: `${job.body}\n\nYou subscribed to MagicTattoo updates.\nUnsubscribe: ${unsubscribeUrl}`,
+    unsubscribeUrl,
+  };
 }
 
 export async function processTestMailbox(
@@ -119,26 +182,38 @@ export async function processTestMailbox(
     );
   }
   if (!sendEnabled) return;
-  const job = await claim(db, mailbox);
-  if (!job) return;
-  if (
-    !allowed.includes(job.recipient) ||
-    Date.now() - job.created.getTime() > 86400000
-  )
-    return finish(db, job, 'failed', 'recipient_removed_or_expired');
-  let result;
-  try {
-    result = await client.send({
-      id: job.id,
-      mailbox,
-      recipient: job.recipient,
-      subject: job.subject,
-      body: job.body,
-    });
-  } catch {
-    return finish(db, job, 'uncertain', 'check_mailbox');
+  for (let index = 0; index < 30; index++) {
+    const job = await claim(db, mailbox);
+    if (!job) return;
+    const subscriber = /^(marketing|confirm):/.test(job.requestKey);
+    if (
+      (!subscriber && !allowed.includes(job.recipient)) ||
+      Date.now() - job.created.getTime() > 86400000
+    ) {
+      await finish(db, job, 'failed', 'recipient_removed_or_expired');
+      continue;
+    }
+    const content = subscriber
+      ? await subscriberContent(job).catch(() => undefined)
+      : { body: job.body };
+    if (!content) {
+      await finish(db, job, 'failed', 'consent_not_verified');
+      continue;
+    }
+    let result;
+    try {
+      result = await client.send({
+        id: job.id,
+        mailbox,
+        recipient: job.recipient,
+        subject: job.subject,
+        ...content,
+      });
+    } catch {
+      return finish(db, job, 'uncertain', 'check_mailbox');
+    }
+    await finish(db, job, 'sent', null, result.messageId);
   }
-  await finish(db, job, 'sent', null, result.messageId);
 }
 
 let lastPoll = 0;
