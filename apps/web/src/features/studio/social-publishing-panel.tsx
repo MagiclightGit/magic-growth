@@ -135,6 +135,10 @@ export function SocialPublishingPanel({
   const accounts = useQuery({
     enabled: !view || view === 'accounts',
     queryKey: ['social-accounts', product],
+    refetchInterval: ({ state }) =>
+      state.data?.configured && state.data.slots.some((slot) => slot.pending)
+        ? 30000
+        : false,
     queryFn: () =>
       api<{ configured: boolean; slots: SocialSlot[] }>(
         `/studio/social/accounts?product=${product}`,
@@ -300,8 +304,10 @@ export function SocialPublishingPanel({
                         </Badge>
                       ) : linked ? (
                         <Badge variant="success">已连接</Badge>
-                      ) : pending ? (
-                        <Badge variant="warning">授权中，请刷新</Badge>
+                      ) : pending && manage ? (
+                        <span className="text-muted-foreground">
+                          未连接，可重试。上次授权链接过期后可删除或换平台。
+                        </span>
                       ) : (
                         !manage && <Badge variant="neutral">未连接</Badge>
                       )}
@@ -334,7 +340,7 @@ export function SocialPublishingPanel({
                         <Button
                           size="sm"
                           variant="outline"
-                          disabled={locked || !platform || pending}
+                          disabled={locked || !platform}
                           onClick={() => {
                             if (
                               linked &&
@@ -351,7 +357,7 @@ export function SocialPublishingPanel({
                             });
                           }}
                         >
-                          {linked ? '解绑' : '连接账号'}
+                          {linked ? '解绑' : pending ? '重新连接' : '连接账号'}
                         </Button>
                       </div>
                     )}

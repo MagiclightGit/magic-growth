@@ -219,7 +219,7 @@ export class SocialPublishingService {
     return this.locked(product, async (tx) => {
       const rows = await this.sync(tx, product);
       const row = rows.find((item) => item.id === id);
-      if (!row || row.platform !== platform || row.linked || row.pending)
+      if (!row || row.platform !== platform || row.linked)
         throw new ConflictException('账号状态已变更，请刷新');
       const available = await tx
         .select()
