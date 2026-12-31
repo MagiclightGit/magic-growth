@@ -5,7 +5,8 @@ import {
   Inject,
   Injectable,
 } from '@nestjs/common';
-import { and, desc, eq, inArray, sql } from 'drizzle-orm';
+import { and, desc, eq, gt, inArray, sql } from 'drizzle-orm';
+import { availableTeam } from './social-team.js';
 import { growth, studio } from '@guangmo/database';
 import { BundleSocial, BundleError } from '@guangmo/agent';
 import { socialPublish } from '@guangmo/contracts';
@@ -181,11 +182,17 @@ export class SocialPublishingService {
         if (
           !row ||
           row.platform !== change.previous ||
-          row.pending ||
           row.linked ||
           (row.assigned && !env.BUNDLE_SOCIAL_API_KEY)
         )
-          throw new ConflictException('请先刷新账号、等待授权结束或解绑');
+          throw new ConflictException('账号状态已变更，请刷新或先解绑');
+        if (row.pending && row.teamId && row.platform)
+          await tx.insert(growth.auditLog).values({
+            actorId,
+            action: 'studio.social.portal.retired',
+            objectId: row.teamId,
+            details: { product, platform: row.platform },
+          });
         if (change.kind === 'remove')
           await tx.delete(slots).where(eq(slots.id, row.id));
         else
@@ -225,15 +232,25 @@ export class SocialPublishingService {
         .select()
         .from(pool)
         .where(eq(pool.product, product));
+      const audit = growth.auditLog;
+      const retired = row.teamId
+        ? []
+        : await tx
+            .select({ teamId: audit.objectId })
+            .from(audit)
+            .where(
+              and(
+                eq(audit.action, 'studio.social.portal.retired'),
+                gt(audit.createdAt, sql`now() - interval '10 minutes'`),
+                sql`${audit.details}->>'product' = ${product}`,
+                sql`${audit.details}->>'platform' = ${platform}`,
+              ),
+            );
       let teamId =
         row.teamId ??
-        available.find(
-          (team) =>
-            !rows.some(
-              (item) =>
-                item.platform === platform && item.teamId === team.teamId,
-            ),
-        )?.teamId;
+        (await availableTeam(available, rows, retired, platform, (candidate) =>
+          remote((client) => client.accounts(candidate)),
+        ));
       if (!teamId) {
         const created = await remote((client) =>
           client.createTeam(`${product} · ${available.length + 1}`),

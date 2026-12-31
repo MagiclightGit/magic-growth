@@ -232,7 +232,6 @@ export function SocialPublishingPanel({
                 const disabled =
                   action.isPending ||
                   accounts.isError ||
-                  pending ||
                   !!linked ||
                   (assigned && !accounts.data.configured);
                 return (
@@ -305,9 +304,7 @@ export function SocialPublishingPanel({
                       ) : linked ? (
                         <Badge variant="success">已连接</Badge>
                       ) : pending && manage ? (
-                        <span className="text-muted-foreground">
-                          未连接，可重试。上次授权链接过期后可删除或换平台。
-                        </span>
+                        <Badge variant="neutral">未连接</Badge>
                       ) : (
                         !manage && <Badge variant="neutral">未连接</Badge>
                       )}
