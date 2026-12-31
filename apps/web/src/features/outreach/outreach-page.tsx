@@ -502,17 +502,18 @@ export default function OutreachPage() {
                         : ''}
                     </span>
                   )}
-                  {supportsTemplates && contactTab === 'available' && (
-                    <Button
-                      variant={form === 'templates' ? 'secondary' : 'outline'}
-                      aria-expanded={form === 'templates'}
-                      onClick={() =>
-                        setForm(form === 'templates' ? null : 'templates')
-                      }
-                    >
-                      查看邮件模板
-                    </Button>
-                  )}
+                  {(supportsTemplates || writable) &&
+                    contactTab === 'available' && (
+                      <Button
+                        variant={form === 'templates' ? 'secondary' : 'outline'}
+                        aria-expanded={form === 'templates'}
+                        onClick={() =>
+                          setForm(form === 'templates' ? null : 'templates')
+                        }
+                      >
+                        查看邮件模板
+                      </Button>
+                    )}
                   {writable ? (
                     <>
                       {summary.data &&
@@ -1019,8 +1020,14 @@ export default function OutreachPage() {
                     }}
                   />
                 )}
-              {supportsTemplates && form === 'templates' && (
-                <TemplateLibrary base={base} onClose={() => setForm(null)} />
+              {(supportsTemplates || writable) && form === 'templates' && (
+                <TemplateLibrary
+                  key={`${base}:${member.data?.id}`}
+                  supportsTemplates={supportsTemplates}
+                  actorId={writable ? member.data?.id : undefined}
+                  base={base}
+                  onClose={() => setForm(null)}
+                />
               )}
               {writable && form === 'youtube' && (
                 <YouTubeDiscovery key={product} base={base} onSaved={refresh} />
@@ -1047,7 +1054,8 @@ export default function OutreachPage() {
           )}
           {view !== 'capacity' && creatorId && (
             <CreatorDetail
-              key={creatorId}
+              key={`${base}:${member.data?.id}:${creatorId}`}
+              actorId={member.data?.id}
               base={base}
               id={creatorId}
               mailbox={mailbox.data}

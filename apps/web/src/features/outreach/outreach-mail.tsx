@@ -34,6 +34,7 @@ import { api, dateTime, post } from '@/lib/api';
 import { CornerUpLeft } from 'lucide-react';
 import { ContactSection, CooperationSection } from './creator-engagement';
 import { ReplyComposer } from './outreach-reply-composer';
+import { PersonalEditor, usePersonalTemplate } from './personal-template';
 export { MailboxStatus } from './outreach-mailboxes';
 
 const mailStatus = {
@@ -61,6 +62,7 @@ type Detail = {
 type DetailTab = 'mail' | 'contact' | 'cooperation';
 
 export function CreatorDetail({
+  actorId,
   base,
   id,
   mailbox,
@@ -71,6 +73,7 @@ export function CreatorDetail({
   onDeleted,
   onBatch,
 }: {
+  actorId?: string;
   base: string;
   id: string;
   mailbox?: OutreachMailbox;
@@ -477,6 +480,7 @@ export function CreatorDetail({
                       />
                     ) : (
                       <Compose
+                        actorId={actorId}
                         base={base}
                         creator={creator}
                         admin={admin}
@@ -685,17 +689,25 @@ type TemplateListResponse = {
 };
 
 export function TemplateLibrary({
+  actorId,
+  supportsTemplates,
   base,
   onClose,
 }: {
+  actorId?: string;
+  supportsTemplates: boolean;
   base: string;
   onClose: () => void;
 }) {
-  const [selectedId, setSelectedId] =
-    useState<MagicTattooTemplateId>('partnership');
+  const [selectedId, setSelectedId] = useState<
+    MagicTattooTemplateId | 'personal'
+  >(supportsTemplates ? 'partnership' : 'personal');
+  const mine = selectedId === 'personal' && !!actorId;
+  const editor = usePersonalTemplate(base, actorId ?? '', mine);
   const [previewMode, setPreviewMode] = useState<'html' | 'text'>('html');
   const templatesQuery = useQuery({
     queryKey: ['outreach-mail-templates', base],
+    enabled: supportsTemplates,
     queryFn: () => api<TemplateListResponse>(`${base}/mail-templates`),
   });
   const list = templatesQuery.data?.templates ?? [];
@@ -708,55 +720,69 @@ export function TemplateLibrary({
     >
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div>
-          <h3 className="text-sm font-semibold">MagicTattoo 邀约邮件模板</h3>
+          <h3 className="text-sm font-semibold">邀约邮件模板</h3>
           <p className="text-xs text-muted-foreground">
-            共 4 套 HTML 品牌模板，发信时可随机抽选，也可手动指定其中一套。
+            {supportsTemplates && '4 套 HTML 品牌模板可随机抽选或指定。'}
+            {actorId && '我的模板可用于单封和批量发信。'}
           </p>
         </div>
         <Button variant="ghost" size="sm" onClick={onClose}>
           收起模板
         </Button>
       </div>
-      {templatesQuery.isPending && <Loading />}
+      {templatesQuery.isLoading && <Loading />}
       {templatesQuery.error && (
         <ErrorState
           error={templatesQuery.error}
           retry={() => void templatesQuery.refetch()}
         />
       )}
-      {active && (
-        <>
-          <div className="flex flex-wrap items-center gap-1.5">
-            {list.map((item) => (
-              <Button
-                key={item.id}
-                type="button"
-                size="sm"
-                variant={active.id === item.id ? 'default' : 'outline'}
-                onClick={() => setSelectedId(item.id)}
-              >
-                {item.name}
-              </Button>
-            ))}
-            <div className="ml-auto flex items-center gap-1">
-              <Button
-                type="button"
-                size="sm"
-                variant={previewMode === 'html' ? 'secondary' : 'ghost'}
-                onClick={() => setPreviewMode('html')}
-              >
-                渲染效果
-              </Button>
-              <Button
-                type="button"
-                size="sm"
-                variant={previewMode === 'text' ? 'secondary' : 'ghost'}
-                onClick={() => setPreviewMode('text')}
-              >
-                纯文本
-              </Button>
-            </div>
+      <div className="flex flex-wrap items-center gap-1.5">
+        {list.map((item) => (
+          <Button
+            key={item.id}
+            type="button"
+            size="sm"
+            variant={!mine && active?.id === item.id ? 'default' : 'outline'}
+            onClick={() => setSelectedId(item.id)}
+          >
+            {item.name}
+          </Button>
+        ))}
+        {actorId && (
+          <Button
+            type="button"
+            size="sm"
+            variant={mine ? 'default' : 'outline'}
+            onClick={() => setSelectedId('personal')}
+          >
+            我的自定义模板
+          </Button>
+        )}
+        {!mine && active && (
+          <div className="ml-auto flex items-center gap-1">
+            <Button
+              type="button"
+              size="sm"
+              variant={previewMode === 'html' ? 'secondary' : 'ghost'}
+              onClick={() => setPreviewMode('html')}
+            >
+              渲染效果
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant={previewMode === 'text' ? 'secondary' : 'ghost'}
+              onClick={() => setPreviewMode('text')}
+            >
+              纯文本
+            </Button>
           </div>
+        )}
+      </div>
+      {mine && <PersonalEditor editor={editor} />}
+      {!mine && active && (
+        <>
           <div className="space-y-1 rounded-md bg-muted/40 px-3 py-2 text-xs">
             <p className="text-muted-foreground">{active.description}</p>
             <p className="font-medium text-foreground">
@@ -782,6 +808,7 @@ export function TemplateLibrary({
 }
 
 function Compose({
+  actorId,
   base,
   creator,
   admin,
@@ -792,6 +819,7 @@ function Compose({
   onDraftSaved,
   onSent,
 }: {
+  actorId?: string;
   base: string;
   creator: Creator;
   admin: boolean;
@@ -820,6 +848,12 @@ function Compose({
     (item) => `${item.label} ${item.start}–${item.end}`,
   ).join(' / ');
   const supportsTemplates = base.toLowerCase() === '/outreach/magictattoo';
+  const { personal, rendered } = usePersonalTemplate(
+    base,
+    actorId ?? '',
+    !!actorId,
+    creator.name,
+  );
   const [mode, setMode] = useState<'template' | 'custom'>(
     supportsTemplates ? 'template' : 'custom',
   );
@@ -988,6 +1022,49 @@ function Compose({
         </div>
       )}
 
+      {actorId && (
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <Button
+            size="sm"
+            variant="outline"
+            type="button"
+            disabled={
+              !personal.data?.saved || personal.isError || send.isPending
+            }
+            onClick={() => {
+              if (
+                (manualSubject || manualBody) &&
+                !window.confirm('用我的模板替换当前自定义主题和正文？')
+              )
+                return;
+              setManualSubject(rendered.subject);
+              setManualBody(rendered.body);
+              setMode('custom');
+              setDraftError('');
+            }}
+          >
+            套用我的模板
+          </Button>
+          {personal.error ? (
+            <Button
+              size="sm"
+              type="button"
+              variant="ghost"
+              onClick={() => void personal.refetch()}
+            >
+              模板加载失败，重试
+            </Button>
+          ) : (
+            <span className="text-muted-foreground">
+              {personal.isLoading
+                ? '正在加载…'
+                : personal.data?.saved
+                  ? '自动填入姓名，可继续编辑，不修改原模板。'
+                  : '请先在「资源库 → 查看邮件模板」保存我的自定义模板。'}
+            </span>
+          )}
+        </div>
+      )}
       {supportsTemplates && (
         <div className="flex flex-wrap items-center gap-2 border-b pb-2.5">
           <div
