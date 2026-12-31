@@ -741,8 +741,12 @@ export const studioMediaLink = z
   .url({ protocol: /^https$/, hostname: z.regexes.domain })
   .max(4096)
   .refine((value) => {
-    const url = new URL(value);
-    return !url.username && !url.password && !url.hostname.endsWith('.local');
+    try {
+      const url = new URL(value);
+      return !url.username && !url.password && !url.hostname.endsWith('.local');
+    } catch {
+      return false;
+    }
   }, '请使用公开、无需登录的 HTTPS 直链');
 export const manualVideoInput = z.strictObject({
   product: productId,
