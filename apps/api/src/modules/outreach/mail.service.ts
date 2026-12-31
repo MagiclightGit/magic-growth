@@ -28,6 +28,9 @@ import {
 } from '@guangmo/database';
 import {
   replyIntent,
+  personalizeOutreach,
+  personalTemplateInput,
+  type PersonalTemplate,
   type RiskResolution,
   formatReplySubject,
   outreachMailConfig,
@@ -1413,6 +1416,55 @@ export class MailService {
     });
   }
 
+  async personalTemplate(product: string, actorId: string) {
+    const table = outreach.personalTemplates;
+    const [saved] = await this.database.db
+      .select({
+        subject: table.subject,
+        body: table.body,
+        revision: table.revision,
+      })
+      .from(table)
+      .where(and(eq(table.product, product), eq(table.actorId, actorId)));
+    return {
+      saved: saved ?? null,
+      sources:
+        product.toLowerCase() === 'magictattoo'
+          ? listMagicTattooTemplates('{{name}}').map(
+              ({ id, name, subject, body }) => ({ id, name, subject, body }),
+            )
+          : [],
+    };
+  }
+  async savePersonalTemplate(
+    product: string,
+    actorId: string,
+    { revision, subject, body }: PersonalTemplate,
+  ) {
+    const table = outreach.personalTemplates;
+    const values = { subject, body, revision: revision + 1 };
+    const result =
+      revision === 0
+        ? await this.database.db
+            .insert(table)
+            .values({ product, actorId, ...values })
+            .onConflictDoNothing()
+        : await this.database.db
+            .update(table)
+            .set(values)
+            .where(
+              and(
+                eq(table.product, product),
+                eq(table.actorId, actorId),
+                eq(table.revision, revision),
+              ),
+            );
+    if (!result.rowCount)
+      throw new ConflictException(
+        '模板已在其他页面修改，请复制当前内容后重新加载',
+      );
+    return values;
+  }
   async listTemplates(product: string, creatorId?: string, key?: string) {
     if (product.toLowerCase() !== 'magictattoo')
       throw new NotFoundException('当前产品没有邮件模板');
@@ -1788,7 +1840,21 @@ export class MailService {
       const key = randomUUID();
       const rendered = useTemplate
         ? renderMagicTattooTemplate(key, creator.name, input.templateId)
-        : undefined;
+        : personalizeOutreach(
+            { subject: input.subject!, body: input.body! },
+            creator.name,
+          );
+      if (
+        !useTemplate &&
+        !personalTemplateInput.safeParse({ ...rendered, revision: 0 }).success
+      ) {
+        skipped.push({
+          creatorId,
+          name: creator.name,
+          reason: '姓名替换后主题或正文无效，请检查长度及特殊字符',
+        });
+        continue;
+      }
       try {
         await this.enqueue(product, actorId, {
           confirmed: true,
@@ -1797,8 +1863,8 @@ export class MailService {
           creatorId,
           mailbox: input.mailbox,
           recipient,
-          subject: rendered ? rendered.subject : input.subject!,
-          body: rendered ? rendered.body : input.body!,
+          subject: rendered.subject,
+          body: rendered.body,
           templatePool: input.templatePool,
           templateId: input.templateId,
           followupPlan: input.followupPlan,

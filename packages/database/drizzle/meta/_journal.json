@@ -351,6 +351,13 @@
       "when": 1798684071895,
       "tag": "0049_minor_rhodey",
       "breakpoints": true
+    },
+    {
+      "idx": 50,
+      "version": "7",
+      "when": 1798701901998,
+      "tag": "0050_personal_templates",
+      "breakpoints": true
     }
   ]
 }

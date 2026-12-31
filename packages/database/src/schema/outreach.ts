@@ -30,6 +30,23 @@ import type {
   YouTubeSource,
 } from '@guangmo/contracts';
 import { products } from './products.js';
+import { user } from './auth.js';
+
+export const personalTemplates = pgTable(
+  'outreach_personal_templates',
+  {
+    product: text('product')
+      .notNull()
+      .references(() => products.id, { onDelete: 'cascade' }),
+    actorId: text('actor_id')
+      .notNull()
+      .references(() => user.id, { onDelete: 'cascade' }),
+    subject: text('subject').notNull(),
+    body: text('body').notNull(),
+    revision: integer('revision').notNull().default(1),
+  },
+  (table) => [primaryKey({ columns: [table.product, table.actorId] })],
+);
 
 const time = (name: string) => timestamp(name, { withTimezone: true });
 

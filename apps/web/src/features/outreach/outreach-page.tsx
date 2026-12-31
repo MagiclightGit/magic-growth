@@ -1000,6 +1000,11 @@ export default function OutreachPage() {
                 form === 'batch-send' &&
                 selectedUnsentIds.length > 0 && (
                   <BatchSendPanel
+                    key={`${base}:${member.data!.id}`}
+                    actorId={member.data!.id}
+                    previewName={
+                      rows.find((row) => row.id === selectedUnsentIds[0])?.name
+                    }
                     base={base}
                     creatorIds={selectedUnsentIds}
                     supportsTemplates={supportsTemplates}

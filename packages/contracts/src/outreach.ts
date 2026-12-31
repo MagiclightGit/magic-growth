@@ -466,6 +466,21 @@ export const outreachSendInput = z.object({
   templateId: magicTattooTemplateId.optional(),
   followupPlan: outreachFollowupPlan.optional(),
 });
+export const personalTemplateInput = outreachSendInput
+  .pick({ subject: true, body: true })
+  .extend({ revision: z.number().int().nonnegative() })
+  .strict();
+export type PersonalTemplate = z.infer<typeof personalTemplateInput>;
+
+export function personalizeOutreach(
+  template: Pick<PersonalTemplate, 'subject' | 'body'>,
+  name: string,
+) {
+  const recipient = name.replace(/\s+/g, ' ').trim() || 'there';
+  const render = (text: string) =>
+    text.trim().replaceAll('{{name}}', () => recipient);
+  return { subject: render(template.subject), body: render(template.body) };
+}
 export const outreachBatchSendInput = z.object({
   creatorIds: z
     .array(z.uuid())

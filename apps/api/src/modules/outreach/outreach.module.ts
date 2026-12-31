@@ -34,6 +34,7 @@ import {
   creatorInput,
   magicTattooTemplateId,
   outreachBatchSendInput,
+  personalTemplateInput,
   outreachEmail,
   outreachFollowupInput,
   outreachReplySendInput,
@@ -675,6 +676,32 @@ class OutreachController {
       req.member.id,
       parse(creatorCsv, body),
       false,
+    );
+  }
+
+  @Get(':product/my-template')
+  @Roles('admin', 'operator')
+  async personalTemplate(
+    @Param('product') raw: string,
+    @Req() req: AuthRequest,
+  ) {
+    return this.mail.personalTemplate(
+      await this.require(raw, true),
+      req.member.id,
+    );
+  }
+
+  @Post(':product/my-template')
+  @Roles('admin', 'operator')
+  async savePersonalTemplate(
+    @Param('product') raw: string,
+    @Req() req: AuthRequest,
+    @Body() body: unknown,
+  ) {
+    return this.mail.savePersonalTemplate(
+      await this.require(raw, true),
+      req.member.id,
+      parse(personalTemplateInput, body),
     );
   }
 
