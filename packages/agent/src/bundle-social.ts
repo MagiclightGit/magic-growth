@@ -55,14 +55,22 @@ export class BundleSocial {
     if (!res.ok) throw new BundleError(res.status);
     return schema.parse(await res.json());
   }
-  async accounts(teamId: string): Promise<SocialAccount[]> {
+  async accounts(
+    teamId: string,
+  ): Promise<(SocialAccount & { identity: string | null })[]> {
     const data = await this.request(team, `team/${encodeURIComponent(teamId)}`);
     if (data.id !== teamId) throw new Error('团队不匹配');
     return data.socialAccounts.flatMap((a) => {
       const p = socialPlatform.safeParse(a.type);
       if (!p.success || a.teamId !== teamId || a.deletedAt) return [];
+      const stable = a.providerPageId?.trim() || a.externalId?.trim();
       return [
         {
+          identity: stable
+            ? createHash('sha256')
+                .update(JSON.stringify([p.data, stable]))
+                .digest('hex')
+            : null,
           platform: p.data,
           name: a.displayName || a.username || p.data,
           account: createHash('sha256')

@@ -21,7 +21,7 @@ import {
   socialPlatform,
   type SocialJob,
   type StudioVideo,
-  type SocialAccount,
+  type SocialSlot,
 } from '@guangmo/contracts';
 const states: Record<string, string> = {
   queued: '待执行',
@@ -136,7 +136,7 @@ export function SocialPublishingPanel({
     enabled: !view || view === 'accounts',
     queryKey: ['social-accounts', product],
     queryFn: () =>
-      api<{ configured: boolean; accounts: SocialAccount[] }>(
+      api<{ configured: boolean; slots: SocialSlot[] }>(
         `/studio/social/accounts?product=${product}`,
       ),
   });
@@ -182,12 +182,18 @@ export function SocialPublishingPanel({
     !video.factStale &&
     video.editorialStatus !== 'rejected' &&
     video.qcReport?.passed !== false;
-  const targets = (accounts.data?.accounts ?? [])
+  const targets = (accounts.data?.slots ?? [])
+    .flatMap((slot) => (slot.linked && !slot.blocked ? [slot.linked] : []))
     .filter((a) => selected.includes(a.account))
     .map(({ platform, account }) => ({ platform, account }));
   const has = (platform: string) =>
     targets.some((t) => t.platform === platform);
-  const captionTargets = targets.filter((t) => t.platform !== 'YOUTUBE');
+  const captionTargets = targets.filter(
+    (target, index) =>
+      target.platform !== 'YOUTUBE' &&
+      targets.findIndex((other) => other.platform === target.platform) ===
+        index,
+  );
   const field = 'h-8 max-w-full rounded-md border bg-background px-2 text-xs';
   return (
     <section className="min-w-0 space-y-3 rounded-lg border bg-card p-3 text-xs">
@@ -216,67 +222,164 @@ export function SocialPublishingPanel({
             </Badge>
           ) : null}
           <div className="divide-y">
-            {socialPlatform.options.map((platform) => {
-              const a = accounts.data?.accounts.find(
-                (item) => item.platform === platform,
-              );
-              return (
-                <div
-                  key={platform}
-                  className="flex min-h-10 items-center justify-between gap-2"
-                >
-                  <label className="flex min-w-0 items-center gap-2">
-                    {video && a && (
-                      <input
-                        type="checkbox"
-                        disabled={locked || !valid}
-                        checked={selected.includes(a.account)}
-                        onChange={(e) =>
-                          setSelected(
-                            e.target.checked
-                              ? [...selected, a.account]
-                              : selected.filter((k) => k !== a.account),
-                          )
-                        }
-                      />
+            {accounts.data?.slots.map(
+              ({ id, platform, linked, blocked, pending, assigned }) => {
+                const manage = writable && !video;
+                const disabled =
+                  action.isPending ||
+                  accounts.isError ||
+                  pending ||
+                  !!linked ||
+                  (assigned && !accounts.data.configured);
+                return (
+                  <div
+                    key={id}
+                    className="flex min-h-11 flex-wrap items-center justify-between gap-2 py-1"
+                  >
+                    <div className="flex min-w-0 flex-wrap items-center gap-2">
+                      {manage && !linked ? (
+                        <select
+                          aria-label="选择社媒平台"
+                          className={field}
+                          disabled={disabled}
+                          value={platform ?? ''}
+                          onChange={(event) =>
+                            action.mutate({
+                              path: 'social/slots',
+                              body: {
+                                change: {
+                                  kind: 'select',
+                                  id,
+                                  previous: platform,
+                                  platform: event.target.value,
+                                },
+                              },
+                            })
+                          }
+                        >
+                          <option disabled value="">
+                            选择平台
+                          </option>
+                          {socialPlatform.options.map((option) => (
+                            <option key={option} value={option}>
+                              {socialLabels[option]}
+                            </option>
+                          ))}
+                          <option disabled>X（待开放）</option>
+                        </select>
+                      ) : (
+                        <label className="flex min-w-0 items-center gap-2 break-all">
+                          {video && (
+                            <input
+                              type="checkbox"
+                              disabled={locked || !valid || blocked || !linked}
+                              checked={
+                                !!linked &&
+                                !blocked &&
+                                selected.includes(linked.account)
+                              }
+                              onChange={(event) => {
+                                if (linked)
+                                  setSelected(
+                                    event.target.checked
+                                      ? [...selected, linked.account]
+                                      : selected.filter(
+                                          (key) => key !== linked.account,
+                                        ),
+                                  );
+                              }}
+                            />
+                          )}
+                          {platform ? socialLabels[platform] : '未选择平台'}{' '}
+                          {linked?.name}
+                        </label>
+                      )}
+                      {blocked ? (
+                        <Badge variant="danger">
+                          账号重复或无法核验，请解绑
+                        </Badge>
+                      ) : linked ? (
+                        <Badge variant="success">已连接</Badge>
+                      ) : pending ? (
+                        <Badge variant="warning">授权中，请刷新</Badge>
+                      ) : (
+                        !manage && <Badge variant="neutral">未连接</Badge>
+                      )}
+                    </div>
+                    {manage && (
+                      <div className="ml-auto flex gap-2">
+                        {!linked && (
+                          <Button
+                            variant="ghost"
+                            size="sm"
+                            className="text-destructive"
+                            disabled={disabled}
+                            onClick={() => {
+                              if (window.confirm('确认删除此账号行？'))
+                                action.mutate({
+                                  path: 'social/slots',
+                                  body: {
+                                    change: {
+                                      kind: 'remove',
+                                      id,
+                                      previous: platform,
+                                    },
+                                  },
+                                });
+                            }}
+                          >
+                            删除
+                          </Button>
+                        )}
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          disabled={locked || !platform || pending}
+                          onClick={() => {
+                            if (
+                              linked &&
+                              !window.confirm(`确认解绑 ${linked.name}？`)
+                            )
+                              return;
+                            action.mutate({
+                              path: linked
+                                ? 'social/disconnect'
+                                : 'social/connect',
+                              body: linked
+                                ? { platform, account: linked.account }
+                                : { platform, id },
+                            });
+                          }}
+                        >
+                          {linked ? '解绑' : '连接账号'}
+                        </Button>
+                      </div>
                     )}
-                    {socialLabels[platform]}{' '}
-                    <span className="truncate text-muted-foreground">
-                      {a?.name}
-                    </span>
-                  </label>
-                  {a && video ? (
-                    <Badge variant="success">已连接</Badge>
-                  ) : writable ? (
-                    <Button
-                      size="sm"
-                      variant="outline"
-                      disabled={locked}
-                      onClick={() => {
-                        if (a && !window.confirm(`确认解绑 ${a.name}？`))
-                          return;
-                        action.mutate({
-                          path: a ? 'social/disconnect' : 'social/connect',
-                          body: a
-                            ? { platform, account: a.account }
-                            : { platform },
-                        });
-                      }}
-                    >
-                      {a ? '解绑' : '连接账号'}
-                    </Button>
-                  ) : (
-                    <Badge variant={a ? 'success' : 'neutral'}>
-                      {a ? '已连接' : '未连接'}
-                    </Badge>
-                  )}
-                </div>
-              );
-            })}
-            <div className="flex items-center justify-between pt-2">
-              X<Badge variant="neutral">待开放</Badge>
-            </div>
+                  </div>
+                );
+              },
+            )}
           </div>
+          {accounts.data && !accounts.data.slots.length && (
+            <p className="text-muted-foreground">
+              暂无账号，请在平台账号中添加。
+            </p>
+          )}
+          {!video && writable && (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!accounts.data || accounts.isError || action.isPending}
+              onClick={() =>
+                action.mutate({
+                  path: 'social/slots',
+                  body: { change: { kind: 'add' } },
+                })
+              }
+            >
+              ＋ 添加
+            </Button>
+          )}
         </>
       )}
       {video &&

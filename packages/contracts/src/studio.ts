@@ -783,8 +783,11 @@ export const socialPublish = z
     targets: z
       .array(socialTarget)
       .min(1)
-      .max(4)
-      .refine((a) => new Set(a.map((t) => t.platform)).size === a.length),
+      .max(100)
+      .refine(
+        (a) =>
+          new Set(a.map((t) => `${t.platform}:${t.account}`)).size === a.length,
+      ),
     scheduledAt: z.iso.datetime().nullable(),
     synthetic: z.boolean(),
     youtubePrivacy: z.enum(['PUBLIC', 'UNLISTED', 'PRIVATE']),
@@ -824,6 +827,14 @@ export const socialPublish = z
   );
 export type SocialPublish = z.infer<typeof socialPublish>;
 export type SocialAccount = z.infer<typeof socialTarget> & { name: string };
+export type SocialSlot = {
+  id: string;
+  platform: SocialPlatform | null;
+  linked: SocialAccount | null;
+  blocked: boolean;
+  pending: boolean;
+  assigned: boolean;
+};
 export interface SocialJob {
   version: number;
   mediaUrl: string | null;

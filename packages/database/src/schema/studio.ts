@@ -605,10 +605,37 @@ export const socialTeams = pgTable('studio_social_teams', {
     .references(() => products.id),
   teamId: text('team_id').notNull().unique(),
 });
+export const socialPool = pgTable('studio_social_pool', {
+  teamId: text('team_id').primaryKey(),
+  product: text('product')
+    .notNull()
+    .references(() => socialTeams.product),
+  imported: boolean('imported').notNull().default(true),
+});
+export const socialSlots = pgTable(
+  'studio_social_slots',
+  {
+    id: uuid('id').primaryKey().defaultRandom(),
+    product: text('product')
+      .notNull()
+      .references(() => products.id),
+    platform: text('platform').$type<SocialPlatform>(),
+    teamId: text('team_id').references(() => socialPool.teamId),
+    identity: text('identity').unique(),
+    expires: timestamp('expires', { withTimezone: true }),
+    createdAt: timestamp('created_at', { withTimezone: true })
+      .notNull()
+      .defaultNow(),
+  },
+  (table) => [
+    uniqueIndex('social_slot_destination').on(table.teamId, table.platform),
+  ],
+);
 export const socialJobs = pgTable(
   'studio_social_jobs',
   {
     id: uuid('id').primaryKey().defaultRandom(),
+    teamId: text('team_id').references(() => socialPool.teamId),
     product: text('product')
       .notNull()
       .references(() => socialTeams.product),

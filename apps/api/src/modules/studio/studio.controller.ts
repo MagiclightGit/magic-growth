@@ -98,14 +98,48 @@ export class StudioController {
     return this.social.accounts(parse(productId, product));
   }
 
+  @Post('social/slots')
+  @Roles('admin', 'operator')
+  editSlot(@Body() body: unknown, @Req() req: AuthRequest) {
+    const input = parse(
+      z.strictObject({
+        product: productId,
+        change: z.discriminatedUnion('kind', [
+          z.strictObject({ kind: z.literal('add') }),
+          z.strictObject({
+            kind: z.literal('select'),
+            id: z.uuid(),
+            platform: socialPlatform,
+            previous: socialPlatform.nullable(),
+          }),
+          z.strictObject({
+            kind: z.literal('remove'),
+            id: z.uuid(),
+            previous: socialPlatform.nullable(),
+          }),
+        ]),
+      }),
+      body,
+    );
+    return this.social.edit(input.product, req.member.id, input.change);
+  }
   @Post('social/connect')
   @Roles('admin', 'operator')
   connectSocial(@Body() body: unknown, @Req() req: AuthRequest) {
     const input = parse(
-      z.strictObject({ product: productId, platform: socialPlatform }),
+      z.strictObject({
+        product: productId,
+        platform: socialPlatform,
+        id: z.uuid(),
+      }),
       body,
     );
-    return this.social.connect(input.product, req.member.id, input.platform);
+    return this.social.connect(
+      input.product,
+      req.member.id,
+      input.platform,
+      input.id,
+    );
   }
 
   @Post('social/disconnect')

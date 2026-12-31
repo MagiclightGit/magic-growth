@@ -1,6 +1,30 @@
-import { expect, it } from 'vitest';
+import { expect, it, vi } from 'vitest';
 import { manualVideoInput, socialPublish } from '@guangmo/contracts';
-import { socialPayload } from './bundle-social.js';
+import { BundleSocial, socialPayload } from './bundle-social.js';
+it('separates routing IDs from cross-team identity and fails closed without a stable ID', async () => {
+  const client = new BundleSocial('test');
+  async function read(teamId: string, externalId?: string) {
+    vi.stubGlobal('fetch', async () =>
+      Response.json({
+        id: teamId,
+        socialAccounts: [
+          { id: `link-${teamId}`, type: 'TIKTOK', teamId, externalId },
+        ],
+      }),
+    );
+    return (await client.accounts(teamId))[0]!;
+  }
+  try {
+    const first = await read('first', 'creator');
+    const second = await read('second', 'creator');
+    expect(first.account).not.toBe(second.account);
+    expect(first.identity).toBeTruthy();
+    expect(first.identity).toEqual(second.identity);
+    expect((await read('third')).identity).toBeNull();
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
 const content = {
   title: 'test',
   caption: 'sample',
@@ -58,6 +82,13 @@ const request = {
   scheduledAt: null,
   targets: [target],
 };
+it('accepts multiple distinct accounts on one platform', () => {
+  const targets = ['a', 'b', 'c', 'd', 'e'].map((key) => ({
+    platform: 'TIKTOK',
+    account: key.repeat(64),
+  }));
+  expect(socialPublish.safeParse({ ...request, targets }).success).toBe(true);
+});
 it('rejects X, duplicate destinations and client-specified teams', () => {
   expect(socialPublish.safeParse(request).success).toBe(true);
   for (const input of [

@@ -103,7 +103,24 @@ async function execute(
       const accounts = (await client.accounts(teamId)).filter(
         (a) => a.platform === job.platform,
       );
-      return accounts.length === 1 && accounts[0]?.account === job.account;
+      const account = accounts[0];
+      if (accounts.length !== 1 || account?.account !== job.account)
+        return false;
+      if (!job.teamId) return true;
+      if (!account.identity) return false;
+      const slots = studio.socialSlots;
+      const [owner] = await db
+        .select({ id: slots.id })
+        .from(slots)
+        .where(
+          and(
+            eq(slots.teamId, teamId),
+            eq(slots.product, job.product),
+            eq(slots.platform, job.platform),
+            eq(slots.identity, account.identity),
+          ),
+        );
+      return Boolean(owner);
     };
     if (!(await matches())) return save('failed', '产品账号已变更或解绑');
     const upload = await client.upload(teamId, url);
@@ -150,7 +167,7 @@ export async function reconcileSocial(db: Database, key?: string) {
   if (!key) return;
   const client = new BundleSocial(key);
   const rows = await db
-    .select({ job: j, teamId: t.teamId })
+    .select({ job: j, teamId: sql<string>`coalesce(${j.teamId}, ${t.teamId})` })
     .from(j)
     .innerJoin(t, eq(j.product, t.product))
     .where(
